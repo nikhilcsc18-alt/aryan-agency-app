@@ -1146,12 +1146,25 @@ export const supabaseService = {
     return (data || []).map(mapDbBrand);
   },
 
-  // 4. Products
+  // 4. Products (paginated so catalogues > 1,000 SKUs are never silently truncated)
   async getProducts(): Promise<Product[] | null> {
     if (!supabase) return null;
-    const { data, error } = await supabase.from('products').select('*').order('name');
-    if (error) throw error;
-    return (data || []).map(mapDbProduct);
+    const pageSize = 1000;
+    let from = 0;
+    const allRows: any[] = [];
+    while (true) {
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .order('name', { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      const batch = data || [];
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
+      from += pageSize;
+    }
+    return allRows.map(mapDbProduct);
   },
 
   async saveProduct(product: Partial<Product> | any): Promise<Product | null> {
@@ -1235,6 +1248,111 @@ export const supabaseService = {
     const { error } = await supabase.from('products').delete().eq('id', id);
     if (error) throw error;
     return true;
+  },
+
+  async scanRecoverableProducts(): Promise<{
+    configured: boolean;
+    reachable: boolean;
+    errorMessage?: string;
+    cloudProducts: Product[];
+    historyRecovered: (Partial<Product> & { _recoverySource: string })[];
+  }> {
+    if (!supabase || !isSupabaseConfigured) {
+      return {
+        configured: false,
+        reachable: false,
+        errorMessage: 'Supabase credentials are not configured in this build.',
+        cloudProducts: [],
+        historyRecovered: []
+      };
+    }
+
+    let cloudProducts: Product[] = [];
+    try {
+      const list = await this.getProducts();
+      cloudProducts = Array.isArray(list) ? list : [];
+    } catch (err: any) {
+      return {
+        configured: true,
+        reachable: false,
+        errorMessage: err?.message || 'Could not connect to Supabase database.',
+        cloudProducts: [],
+        historyRecovered: []
+      };
+    }
+
+    const existingIds = new Set(cloudProducts.map(p => p.id));
+    const existingSkus = new Set(cloudProducts.map(p => (p.sku || '').trim().toUpperCase()).filter(Boolean));
+    const recoveredMap = new Map<string, Partial<Product> & { _recoverySource: string }>();
+
+    const addFromHistory = (raw: any, source: string) => {
+      if (!raw) return;
+      const id = String(raw.product_id || raw.productId || raw.id || '').trim();
+      const sku = String(raw.sku || raw.product_sku || '').trim();
+      const name = String(raw.product_name || raw.productName || raw.name || '').trim();
+      if (!name) return;
+      if (id && existingIds.has(id)) return;
+      if (sku && existingSkus.has(sku.toUpperCase())) return;
+      const key = id || sku.toUpperCase() || name.toLowerCase();
+      if (recoveredMap.has(key)) return;
+
+      const wp = Number(raw.unit_price ?? raw.unitPrice ?? raw.wholesale_price_piece ?? raw.wholesalePricePiece ?? 0);
+      const mrp = Number(raw.mrp_piece ?? raw.mrpPiece ?? (wp > 0 ? Math.round(wp * 1.2) : 0));
+      const ppc = Math.max(1, Number(raw.pieces_per_case ?? raw.piecesPerCase ?? 24));
+      recoveredMap.set(key, {
+        id: id || `prd_rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        sku: sku || `REC-${name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}-${Math.floor(100 + Math.random() * 900)}`,
+        name,
+        brand: raw.brand || 'General',
+        category: raw.category || 'Biscuits & Bakery',
+        hsnCode: raw.hsn_code || raw.hsnCode || '19053100',
+        gstRate: Number(raw.gst_rate ?? raw.gstRate ?? 18),
+        piecesPerCase: ppc,
+        mrpPiece: mrp,
+        wholesalePricePiece: wp,
+        casePrice: wp * ppc,
+        currentStockCases: Math.max(0, Number(raw.cases ?? raw.stock_cases ?? 0)),
+        currentStockLoosePcs: 0,
+        reorderLevelCases: 10,
+        imageUrl: '',
+        description: '',
+        batches: [],
+        _recoverySource: source
+      });
+    };
+
+    // Scan order_items, orders.items, and inventory_movements in Supabase for any deleted SKUs
+    try {
+      const { data: orderItems } = await supabase.from('order_items').select('*').limit(1000);
+      for (const row of (orderItems || [])) {
+        addFromHistory(row, 'Supabase Order Items');
+      }
+    } catch {}
+
+    try {
+      const { data: orders } = await supabase.from('orders').select('order_number, items').limit(500);
+      for (const ord of (orders || [])) {
+        if (Array.isArray(ord.items)) {
+          for (const it of ord.items) {
+            addFromHistory(it, `Supabase Order ${ord.order_number || ''}`.trim());
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      const { data: movements } = await supabase.from('inventory_movements').select('*').limit(1000);
+      for (const mv of (movements || [])) {
+        addFromHistory(mv, 'Supabase Inventory History');
+      }
+    } catch {}
+
+    return {
+      configured: true,
+      reachable: true,
+      cloudProducts,
+      historyRecovered: Array.from(recoveredMap.values())
+    };
   },
 
   // 5. Retailers

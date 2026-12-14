@@ -226,13 +226,17 @@ export interface OrderItem {
   loosePcs: number;
   totalPieces: number;
   unitPrice: number; // Price per piece (wholesale)
+  unitPricePiece?: number; // Alias for InvoiceModal compatibility
   grossAmount: number; // ₹
   discountAmount: number; // ₹
+  discountPercentage?: number;
   taxableAmount: number; // ₹
   cgstAmount: number; // ₹
   sgstAmount: number; // ₹
   igstAmount: number; // ₹
   totalAmount: number; // ₹
+  netTotal?: number; // Alias for InvoiceModal compatibility
+  batchNumber?: string;
   schemeApplied?: string;
   freePcsAwarded?: number;
   packingName?: string;
@@ -299,6 +303,10 @@ export interface Order {
   notes?: string;
   remarks?: string;
   isInterstate?: boolean;
+  invoiceNumber?: string;
+  deliveryRunSheetNumber?: string;
+  dueDate?: string;
+  billingSource?: 'billing_console' | 'order_booking' | 'storefront';
 }
 
 export interface DeliveryRunSheet {
@@ -411,7 +419,9 @@ export type NavTab =
   | 'catalogue'
   | 'staff'
   | 'idcard'
-  | 'coupons';
+  | 'coupons'
+  | 'billing'
+  | 'invoice_print';
 
 export type ReportType = 
   | 'sales' 
@@ -860,3 +870,128 @@ export interface OrderDiscountDetails {
   paymentVerificationRef?: string;
   paymentVerifiedAt?: string;
 }
+
+// ============================================================================
+// Billing Console (myBillBook-style): Purchase Bills & Sales Returns / Credit Notes
+// ============================================================================
+
+export interface PurchaseBillItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  hsnCode?: string;
+  batchNumber: string;
+  mfgDate?: string;
+  expiryDate?: string;
+  cases: number;
+  loosePcs: number;
+  totalPieces: number;
+  purchaseRatePiece: number;
+  gstRate: number;
+  taxableAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+}
+
+export interface PurchaseBill {
+  id: string;
+  billNumber: string;
+  supplierName: string;
+  supplierPhone?: string;
+  supplierGstin?: string;
+  billDate: string;
+  dueDate?: string;
+  items: PurchaseBillItem[];
+  subtotal: number;
+  totalTax: number;
+  grandTotal: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentMode: PaymentMode | 'credit';
+  paymentStatus: PaymentStatus;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SalesReturnItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  cases: number;
+  loosePcs: number;
+  totalPieces: number;
+  unitPrice: number;
+  gstRate: number;
+  totalAmount: number;
+}
+
+export interface SalesReturn {
+  id: string;
+  creditNoteNumber: string;
+  originalOrderId?: string;
+  originalOrderNumber?: string;
+  retailerId: string;
+  retailerName: string;
+  returnDate: string;
+  reason: string;
+  items: SalesReturnItem[];
+  totalReturnAmount: number;
+  restockInventory: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+// ============================================================================
+// Invoice Print Studio & Thermal / Sheet Printer Settings
+// ============================================================================
+
+export type InvoiceTemplateId =
+  | 'classic_gst'
+  | 'modern_executive'
+  | 'compact_wholesale'
+  | 'thermal_receipt'
+  | 'minimal_inksaver';
+
+export type InvoicePrinterType = 'standard' | 'thermal' | 'dot_matrix';
+
+export type InvoicePageSize =
+  | 'A4'
+  | 'A5'
+  | 'Letter'
+  | 'Thermal80mm'
+  | 'Thermal58mm'
+  | 'Custom';
+
+export interface InvoicePrintSettings {
+  template: InvoiceTemplateId;
+  printerType: InvoicePrinterType;
+  pageSize: InvoicePageSize;
+  orientation: 'portrait' | 'landscape';
+  customWidthMm: number;
+  customHeightMm: number;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  fontScale: number; // percentage e.g. 80 - 120
+  copies: 1 | 2 | 3;
+  accentColor: string;
+  monochromeMode: boolean;
+  invoiceTitle: string;
+  businessTagline: string;
+  showGstin: boolean;
+  showHsnGstBreakup: boolean;
+  showBatchSku: boolean;
+  showBankUpi: boolean;
+  showUpiQr: boolean;
+  showAmountInWords: boolean;
+  showSignature: boolean;
+  showTerms: boolean;
+  termsText: string;
+  footerNote: string;
+  thermalDarkness?: 'standard' | 'dark' | 'extra_dark';
+  updatedAt?: string;
+}
+
+

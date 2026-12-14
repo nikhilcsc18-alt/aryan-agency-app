@@ -4,9 +4,9 @@ import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { db } from './server/db';
+import { db, isSyntheticDemoProduct } from './server/db';
 import { parseNaturalLanguageOrder, generateFMCGInsights, lookupProductByBarcode } from './server/gemini';
-import { User, Product, Order, OrderItem, PaymentRecord, DeliveryRunSheet, Retailer, Salesman, ReportFilterOptions, ReportType, ReportPeriod, GstSubReportType, SalesmanVisit, StaffMember, StaffAttendance, StaffPayroll, Coupon, CouponRedemption, UpiDiscountConfig } from './src/types';
+import { User, Product, Order, OrderItem, PaymentRecord, DeliveryRunSheet, Retailer, Salesman, ReportFilterOptions, ReportType, ReportPeriod, GstSubReportType, SalesmanVisit, StaffMember, StaffAttendance, StaffPayroll, Coupon, CouponRedemption, UpiDiscountConfig, PurchaseBill, PurchaseBillItem, SalesReturn, SalesReturnItem, InvoicePrintSettings } from './src/types';
 import { 
   generateSalesReportData, 
   generateCustomerLedgerData, 
@@ -46,7 +46,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH, HEAD');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Id, X-User-Role, Accept, Cache-Control, Range');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Id, X-User-Role, X-Supabase-Already-Synced, Accept, Cache-Control, Range');
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
@@ -87,6 +87,203 @@ const isSupabaseReady = Boolean(
 const supabaseServer = isSupabaseReady
   ? createClient(rawSupabaseUrl, rawSupabaseKey)
   : null;
+
+const rawSupabaseServiceKey = (
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SERVICE_ROLE_KEY ||
+  ''
+).trim();
+
+const supabaseAdminServer = (isSupabaseReady && rawSupabaseServiceKey && !rawSupabaseServiceKey.includes('placeholder'))
+  ? createClient(rawSupabaseUrl, rawSupabaseServiceKey, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    })
+  : null;
+
+function getSupabaseWriteClient(req?: express.Request) {
+  if (supabaseAdminServer) return supabaseAdminServer;
+  const authHeader = req?.headers?.authorization;
+  if (isSupabaseReady && authHeader && authHeader.startsWith('Bearer ')) {
+    return createClient(rawSupabaseUrl, rawSupabaseKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { autoRefreshToken: false, persistSession: false }
+    });
+  }
+  return supabaseServer;
+}
+
+function mapSupabaseProductRow(row: any): Product {
+  const sku = row.sku || row.product_sku || row.productSku || row.code || row.item_code || row.sku_code || '';
+  const packingOptions = Array.isArray(row.packing_options) && row.packing_options.length > 0
+    ? row.packing_options
+    : (Array.isArray(row.packingOptions) && row.packingOptions.length > 0 ? row.packingOptions : undefined);
+
+  return {
+    id: row.id,
+    sku,
+    barcode: row.barcode || row.barcode_number || '',
+    name: row.name || row.product_name || '',
+    brand: row.brand || row.brand_name || '',
+    category: row.category || row.category_name || 'Biscuits & Bakery',
+    hsnCode: row.hsn_code || row.hsnCode || '',
+    gstRate: Number(row.gst_rate ?? row.gstRate ?? 18),
+    piecesPerCase: Number(row.pieces_per_case ?? row.piecesPerCase ?? 24),
+    mrpPiece: Number(row.mrp_piece ?? row.mrpPiece ?? 0),
+    wholesalePricePiece: Number(row.wholesale_price_piece ?? row.wholesalePricePiece ?? 0),
+    casePrice: Number(row.case_price ?? row.casePrice ?? 0),
+    currentStockCases: Number(row.current_stock_cases ?? row.currentStockCases ?? 0),
+    currentStockLoosePcs: Number(row.current_stock_loose_pcs ?? row.currentStockLoosePcs ?? 0),
+    reorderLevelCases: Number(row.reorder_level_cases ?? row.reorderLevelCases ?? 10),
+    imageUrl: row.image_url || row.imageUrl || '',
+    description: row.description || '',
+    batches: Array.isArray(row.batches) ? row.batches : [],
+    activeScheme: row.active_scheme || row.activeScheme || undefined,
+    packingOptions
+  };
+}
+
+function productToSupabaseRow(p: any): Record<string, any> {
+  const out: Record<string, any> = {};
+  out.id = (p.id && String(p.id).trim()) || `prd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  let skuVal = String(p.sku ?? p.product_sku ?? p.productSku ?? '').trim();
+  if (!skuVal) {
+    const brandCode = String(p.brand || 'PRD').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5) || 'PRD';
+    const nameCode = String(p.name || 'ITEM').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'ITEM';
+    skuVal = `${brandCode}-${nameCode}-${Date.now().toString().slice(-4)}`;
+  }
+  out.sku = skuVal;
+  out.name = String(p.name || '').trim() || 'FMCG Product';
+  out.brand = String(p.brand || '').trim() || 'General';
+  out.category = p.category || 'Biscuits & Bakery';
+  out.hsn_code = String(p.hsnCode || p.hsn_code || '').trim() || '19053100';
+  out.gst_rate = Number(p.gstRate ?? p.gst_rate ?? 18);
+
+  const pieces = Math.max(1, Number(p.piecesPerCase ?? p.pieces_per_case ?? 24));
+  out.pieces_per_case = pieces;
+  out.mrp_piece = Number(p.mrpPiece ?? p.mrp_piece ?? 0);
+
+  const wp = Number(p.wholesalePricePiece ?? p.wholesale_price_piece ?? 0);
+  out.wholesale_price_piece = wp;
+  out.case_price = Number(p.casePrice ?? p.case_price ?? (wp * pieces));
+
+  const stockCases = Math.max(0, Number(p.currentStockCases ?? p.current_stock_cases ?? 0));
+  const stockPcs = Math.max(0, Number(p.currentStockLoosePcs ?? p.current_stock_loose_pcs ?? 0));
+  out.current_stock_cases = stockCases;
+  out.current_stock_loose_pcs = stockPcs;
+  out.reorder_level_cases = Math.max(0, Number(p.reorderLevelCases ?? p.reorder_level_cases ?? 10));
+  out.image_url = p.imageUrl || p.image_url || '';
+  out.description = p.description || '';
+  out.batches = Array.isArray(p.batches) ? p.batches : [];
+
+  const scheme = p.activeScheme || p.active_scheme;
+  out.active_scheme = (scheme && scheme.isActive) ? scheme : null;
+  if (p.packingOptions || p.packing_options) {
+    out.packing_options = p.packingOptions || p.packing_options;
+  }
+  out.updated_at = new Date().toISOString();
+  return out;
+}
+
+let supabaseNetworkBackoffUntil = 0;
+
+function isSupabaseNetworkError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const details = String(err?.details || err?.cause?.message || err?.cause?.code || '').toLowerCase();
+  const combined = `${msg} ${details}`;
+  return (
+    combined.includes('fetch failed') ||
+    combined.includes('enotfound') ||
+    combined.includes('econnrefused') ||
+    combined.includes('etimedout') ||
+    combined.includes('econnreset') ||
+    combined.includes('err_proxy_tunnel') ||
+    combined.includes('bad gateway') ||
+    combined.includes('network')
+  );
+}
+
+async function fetchProductsFromSupabase(client = supabaseAdminServer || supabaseServer): Promise<Product[] | null> {
+  if (!client) return null;
+  if (Date.now() < supabaseNetworkBackoffUntil) return null;
+
+  const pageSize = 1000;
+  let from = 0;
+  const allRows: any[] = [];
+
+  try {
+    while (true) {
+      const { data, error } = await client
+        .from('products')
+        .select('*')
+        .order('name', { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        throw error;
+      }
+      const batch = data || [];
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
+      from += pageSize;
+    }
+
+    supabaseNetworkBackoffUntil = 0;
+    const mapped = allRows.map(mapSupabaseProductRow);
+    // Keep local server cache mirrored to authoritative Supabase catalog
+    db.replaceProductsCache(mapped);
+    return mapped;
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      if (Date.now() >= supabaseNetworkBackoffUntil) {
+        console.log('[Products Sync] Server outbound Supabase unreachable in current network; using local synced cache for 60s.');
+      }
+      supabaseNetworkBackoffUntil = Date.now() + 60_000;
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function upsertProductToSupabase(client: any, product: any): Promise<Product> {
+  const dbPayload = productToSupabaseRow(product);
+  delete dbPayload.barcode;
+  delete dbPayload.barcode_number;
+
+  let { data, error } = await client
+    .from('products')
+    .upsert(dbPayload, { onConflict: 'id' })
+    .select()
+    .single();
+
+  let attempts = 0;
+  while (error && error.message && error.message.includes('in the schema cache') && attempts < 5) {
+    attempts++;
+    const match = error.message.match(/Could not find the '([^']+)' column/);
+    if (match && match[1] && match[1] in dbPayload) {
+      delete dbPayload[match[1]];
+      const retryRes = await client
+        .from('products')
+        .upsert(dbPayload, { onConflict: 'id' })
+        .select()
+        .single();
+      data = retryRes.data;
+      error = retryRes.error;
+    } else {
+      break;
+    }
+  }
+
+  if (error) {
+    throw error;
+  }
+
+  const mapped = mapSupabaseProductRow(data);
+  if (product.packingOptions && (!mapped.packingOptions || mapped.packingOptions.length === 0)) {
+    mapped.packingOptions = product.packingOptions;
+  }
+  return mapped;
+}
 
 // Current Active User State for Local Session Tracking
 let currentActiveUserId = 'usr_admin';
@@ -3292,13 +3489,141 @@ app.get('/api/reports', requireRoles(['admin', 'accounts', 'salesman']), (req, r
   }
 });
 
-// Products
-app.get('/api/products', (req, res) => {
+// Products — Supabase is the authoritative source of truth whenever configured;
+// local db.json only acts as an atomic cache/fallback with zero synthetic demo products.
+app.get('/api/products', async (req, res) => {
+  if (supabaseServer) {
+    try {
+      const supaProducts = await fetchProductsFromSupabase(supabaseAdminServer || supabaseServer);
+      if (supaProducts !== null) {
+        res.setHeader('X-Products-Source', 'supabase');
+        return res.json(supaProducts);
+      }
+    } catch (err: any) {
+      if (!isSupabaseNetworkError(err)) {
+        console.log('[GET /api/products] Using local synced cache due to query error:', err?.message || err);
+      }
+    }
+  }
+
+  res.setHeader('X-Products-Source', 'local-cache');
   const products = db.getProducts().map(p => ({
     ...p,
     sku: p.sku || (p as any).product_sku || (p as any).productSku || ''
   }));
   res.json(products);
+});
+
+// Product Recovery Scanner: scans local orders, inventory logs, backup files, and Supabase history
+app.get('/api/products/recovery-scan', requireRoles(['admin']), async (req, res) => {
+  try {
+    const currentProducts = db.getProducts();
+    const currentById = new Set(currentProducts.map(p => p.id));
+    const currentBySku = new Set(currentProducts.map(p => (p.sku || '').trim().toUpperCase()).filter(Boolean));
+    const recoveredMap = new Map<string, any>();
+
+    const addCandidate = (candidate: any, source: string) => {
+      if (!candidate || (!candidate.name && !candidate.productName)) return;
+      const id = String(candidate.id || candidate.productId || '').trim();
+      const sku = String(candidate.sku || candidate.product_sku || '').trim();
+      const name = String(candidate.name || candidate.productName || '').trim();
+      if (!name) return;
+      if (isSyntheticDemoProduct({ id, sku })) return;
+      if (id && currentById.has(id)) return;
+      if (sku && currentBySku.has(sku.toUpperCase())) return;
+
+      const key = id || sku.toUpperCase() || name.toLowerCase();
+      if (!recoveredMap.has(key)) {
+        const wp = Number(candidate.wholesalePricePiece ?? candidate.unitPrice ?? candidate.mrpPiece ?? 0);
+        const mrp = Number(candidate.mrpPiece ?? (wp > 0 ? Math.round(wp * 1.2) : 0));
+        const ppc = Math.max(1, Number(candidate.piecesPerCase ?? 24));
+        recoveredMap.set(key, {
+          id: id || `prd_rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          sku: sku || `REC-${name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}-${Math.floor(100 + Math.random() * 900)}`,
+          name,
+          brand: candidate.brand || 'General',
+          category: candidate.category || 'Biscuits & Bakery',
+          hsnCode: candidate.hsnCode || '19053100',
+          gstRate: Number(candidate.gstRate ?? 18),
+          piecesPerCase: ppc,
+          mrpPiece: mrp,
+          wholesalePricePiece: wp,
+          casePrice: Number(candidate.casePrice ?? (wp * ppc)),
+          currentStockCases: Math.max(0, Number(candidate.currentStockCases ?? candidate.cases ?? 0)),
+          currentStockLoosePcs: Math.max(0, Number(candidate.currentStockLoosePcs ?? 0)),
+          reorderLevelCases: Number(candidate.reorderLevelCases ?? 10),
+          imageUrl: candidate.imageUrl || '',
+          description: candidate.description || '',
+          batches: Array.isArray(candidate.batches) ? candidate.batches : [],
+          packingOptions: Array.isArray(candidate.packingOptions) ? candidate.packingOptions : undefined,
+          _recoverySource: source
+        });
+      }
+    };
+
+    // 1. Scan current local orders & inventory logs
+    const rawData = db.getRawData();
+    for (const order of (rawData.orders || [])) {
+      for (const item of (order.items || [])) {
+        addCandidate(item, `Order ${order.orderNumber || order.id}`);
+      }
+    }
+    for (const log of (rawData.inventoryLogs || [])) {
+      addCandidate({ id: log.productId, sku: log.sku, name: log.productName, cases: log.cases }, `Inventory Log (${log.referenceId || log.date?.slice(0, 10) || 'History'})`);
+    }
+
+    // 2. Scan backup JSON files in data/ directory
+    const dataDir = path.join(process.cwd(), 'data');
+    if (fs.existsSync(dataDir)) {
+      const files = fs.readdirSync(dataDir).filter(f => f.startsWith('db.json.') && !f.includes('.tmp.'));
+      for (const file of files) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(dataDir, file), 'utf-8'));
+          for (const p of (parsed.products || [])) {
+            addCandidate(p, `Backup File (${file})`);
+          }
+          for (const order of (parsed.orders || [])) {
+            for (const item of (order.items || [])) {
+              addCandidate(item, `Backup Order (${file})`);
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // 3. Also scan Supabase directly from server if reachable
+    let serverSupabaseProductsCount: number | null = null;
+    if (supabaseServer && Date.now() >= supabaseNetworkBackoffUntil) {
+      try {
+        const supaList = await fetchProductsFromSupabase(supabaseAdminServer || supabaseServer);
+        if (Array.isArray(supaList)) {
+          serverSupabaseProductsCount = supaList.length;
+          for (const p of supaList) {
+            addCandidate(p, 'Supabase Cloud Products');
+          }
+        }
+      } catch {}
+    }
+
+    res.json({
+      currentLocalCount: currentProducts.length,
+      serverSupabaseProductsCount,
+      recoverableProducts: Array.from(recoveredMap.values())
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to scan for recoverable products' });
+  }
+});
+
+// Sync authoritative product list from admin browser's Supabase session into local server cache
+app.post('/api/products/sync-cache', requireRoles(['admin']), (req, res) => {
+  const incoming = req.body?.products;
+  if (!Array.isArray(incoming)) {
+    return res.status(400).json({ error: 'products array is required' });
+  }
+  const clean = incoming.filter((p: any) => p && p.id && p.name && !isSyntheticDemoProduct(p));
+  db.replaceProductsCache(clean);
+  res.json({ success: true, syncedCount: clean.length });
 });
 
 // Barcode / GTIN Product Information & Auto Image Lookup
@@ -3317,23 +3642,50 @@ app.get('/api/products/lookup/:barcode', async (req, res) => {
   }
 });
 
-app.post('/api/products', requireRoles(['admin']), (req, res) => {
-  const newProduct = req.body;
+app.post('/api/products', requireRoles(['admin']), async (req, res) => {
+  const newProduct = { ...req.body };
   if (!newProduct.id) {
-    newProduct.id = `prd_${Date.now()}`;
+    newProduct.id = `prd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   }
   newProduct.sku = newProduct.sku || newProduct.product_sku || newProduct.productSku || '';
-  if (!newProduct.casePrice) {
+  if (!newProduct.casePrice && newProduct.wholesalePricePiece && newProduct.piecesPerCase) {
     newProduct.casePrice = Number(newProduct.wholesalePricePiece) * Number(newProduct.piecesPerCase);
   }
-  const saved = db.saveProduct(newProduct);
+
+  const alreadySynced = req.headers['x-supabase-already-synced'] === 'true';
+  let authoritativeProduct: any = newProduct;
+
+  if (supabaseServer && !alreadySynced && Date.now() >= supabaseNetworkBackoffUntil) {
+    try {
+      const writeClient = getSupabaseWriteClient(req);
+      if (writeClient) {
+        authoritativeProduct = await upsertProductToSupabase(writeClient, newProduct);
+        res.setHeader('X-Products-Source', 'supabase');
+      }
+    } catch (err: any) {
+      if (isSupabaseNetworkError(err)) {
+        supabaseNetworkBackoffUntil = Date.now() + 60_000;
+        res.setHeader('X-Products-Source', 'local-cache');
+      } else {
+        console.error('[POST /api/products] Supabase persist error:', err?.message || err);
+        const isDuplicateSku = err?.code === '23505' || err?.message?.includes('products_sku_key') || err?.message?.includes('unique constraint');
+        return res.status(isDuplicateSku ? 409 : 502).json({
+          error: isDuplicateSku
+            ? `A product with SKU "${newProduct.sku}" already exists. Please use a unique SKU.`
+            : `Failed to save product to cloud database: ${err?.message || 'Unknown database error'}`
+        });
+      }
+    }
+  }
+
+  const saved = db.saveProduct(authoritativeProduct);
   res.json(saved);
 });
 
-app.put('/api/products/:id', requireRoles(['admin']), (req, res) => {
+app.put('/api/products/:id', requireRoles(['admin']), async (req, res) => {
   const id = req.params.id;
   const existing = db.getProductById(id);
-  const updated = existing 
+  const updated: any = existing 
     ? { ...existing, ...req.body, id } 
     : {
         id,
@@ -3364,14 +3716,67 @@ app.put('/api/products/:id', requireRoles(['admin']), (req, res) => {
   if (updated.wholesalePricePiece && updated.piecesPerCase) {
     updated.casePrice = Number(updated.wholesalePricePiece) * Number(updated.piecesPerCase);
   }
-  const saved = db.saveProduct(updated);
-  res.json(saved || updated);
+
+  const alreadySynced = req.headers['x-supabase-already-synced'] === 'true';
+  let authoritativeProduct: any = updated;
+
+  if (supabaseServer && !alreadySynced && Date.now() >= supabaseNetworkBackoffUntil) {
+    try {
+      const writeClient = getSupabaseWriteClient(req);
+      if (writeClient) {
+        authoritativeProduct = await upsertProductToSupabase(writeClient, updated);
+        res.setHeader('X-Products-Source', 'supabase');
+      }
+    } catch (err: any) {
+      if (isSupabaseNetworkError(err)) {
+        supabaseNetworkBackoffUntil = Date.now() + 60_000;
+        res.setHeader('X-Products-Source', 'local-cache');
+      } else {
+        console.error(`[PUT /api/products/${id}] Supabase persist error:`, err?.message || err);
+        const isDuplicateSku = err?.code === '23505' || err?.message?.includes('products_sku_key') || err?.message?.includes('unique constraint');
+        return res.status(isDuplicateSku ? 409 : 502).json({
+          error: isDuplicateSku
+            ? `A product with SKU "${updated.sku}" already exists. Please use a unique SKU.`
+            : `Failed to update product in cloud database: ${err?.message || 'Unknown database error'}`
+        });
+      }
+    }
+  }
+
+  const saved = db.saveProduct(authoritativeProduct);
+  res.json(saved || authoritativeProduct);
 });
 
-app.delete('/api/products/:id', requireRoles(['admin']), (req, res) => {
+app.delete('/api/products/:id', requireRoles(['admin']), async (req, res) => {
   const id = req.params.id;
+  const alreadySynced = req.headers['x-supabase-already-synced'] === 'true';
+
+  if (supabaseServer && !alreadySynced && Date.now() >= supabaseNetworkBackoffUntil) {
+    try {
+      const writeClient = getSupabaseWriteClient(req);
+      if (writeClient) {
+        const { error } = await writeClient.from('products').delete().eq('id', id);
+        if (error) {
+          if (isSupabaseNetworkError(error)) {
+            supabaseNetworkBackoffUntil = Date.now() + 60_000;
+          } else {
+            console.error(`[DELETE /api/products/${id}] Supabase delete error:`, error.message);
+            return res.status(502).json({ error: `Failed to delete product from cloud database: ${error.message}` });
+          }
+        }
+      }
+    } catch (err: any) {
+      if (isSupabaseNetworkError(err)) {
+        supabaseNetworkBackoffUntil = Date.now() + 60_000;
+      } else {
+        console.error(`[DELETE /api/products/${id}] Supabase delete error:`, err?.message || err);
+        return res.status(502).json({ error: `Failed to delete product from cloud database: ${err?.message || 'Unknown error'}` });
+      }
+    }
+  }
+
   const deleted = db.deleteProduct(id);
-  res.json({ success: deleted });
+  res.json({ success: true, localDeleted: deleted });
 });
 
 // Retailers
@@ -5090,10 +5495,15 @@ app.get('/api/ai/insights', async (req, res) => {
   res.json(insights);
 });
 
-// Reset Database
+// Reset Database (strictly guarded to prevent accidental data loss)
 app.post('/api/db/reset', requireRoles(['admin']), (req, res) => {
-  const data = db.resetToDefault();
-  res.json({ success: true, message: 'Database reset to default FMCG demo dataset' });
+  if (req.body?.confirmReset !== 'CONFIRM_RESET_ALL_DATA') {
+    return res.status(400).json({
+      error: 'Explicit confirmation (confirmReset: "CONFIRM_RESET_ALL_DATA") is required to reset the local database.'
+    });
+  }
+  db.resetToDefault();
+  res.json({ success: true, message: 'Local database reset cleanly (no demo products seeded).' });
 });
 
 // Serves the official promotional banner image
@@ -5236,6 +5646,373 @@ app.get('/sitemap.xml', (req, res) => {
   return res.status(404).send('Sitemap not found');
 });
 
+// ============================================================================
+// Billing Console (myBillBook-style): Sales Invoices, Purchase Bills, Sales Returns
+// ============================================================================
+
+app.get('/api/billing/summary', requireRoles(['admin', 'accounts']), (req, res) => {
+  res.json({
+    purchaseBills: db.getPurchaseBills(),
+    salesReturns: db.getSalesReturns()
+  });
+});
+
+app.post('/api/billing/sales-invoice', requireRoles(['admin', 'accounts']), (req, res) => {
+  try {
+    const body = req.body || {};
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: 'At least one line item is required to generate a bill.' });
+    }
+
+    const products = db.getProducts();
+    const isInterstate = Boolean(body.isInterstate);
+    const invoiceDate = body.invoiceDate ? new Date(body.invoiceDate).toISOString() : new Date().toISOString();
+    const dueDate = body.dueDate || new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
+
+    // Resolve party (registered retailer or walk-in customer)
+    let retailer = body.retailerId ? db.getRetailerById(body.retailerId) : undefined;
+    const retailerId = retailer?.id || body.retailerId || 'walkin_cash';
+    const retailerName = retailer?.storeName || body.retailerName || 'Walk-in Cash Customer';
+    const retailerPhone = retailer?.phone || body.retailerPhone || '';
+    const retailerAddress = retailer?.address || body.retailerAddress || 'Counter Sale';
+    const retailerGstin = retailer?.gstin || body.retailerGstin || undefined;
+    const beatName = retailer?.beatName || body.beatName || 'Counter / Direct Billing';
+
+    let subtotal = 0;
+    let totalItemDiscount = 0;
+    let totalTaxable = 0;
+    let totalCgst = 0;
+    let totalSgst = 0;
+    let totalTax = 0;
+
+    const calculatedItems: OrderItem[] = rawItems.map((item: any) => {
+      const product = products.find(p => p.id === item.productId);
+      const ppc = Math.max(1, Number(product?.piecesPerCase) || 24);
+      const cases = Math.max(0, Number(item.cases) || 0);
+      const loosePcs = Math.max(0, Number(item.loosePcs) || 0);
+      const totalPieces = (cases * ppc) + loosePcs;
+      const unitPrice = Math.max(0, Number(item.unitPrice ?? product?.wholesalePricePiece ?? 0));
+      const grossAmount = +(totalPieces * unitPrice).toFixed(2);
+      const discPct = Math.max(0, Math.min(100, Number(item.discountPercentage) || 0));
+      const explicitDisc = Number(item.discountAmount);
+      const discountAmount = Number.isFinite(explicitDisc) && explicitDisc > 0
+        ? Math.min(grossAmount, +explicitDisc.toFixed(2))
+        : +((grossAmount * discPct) / 100).toFixed(2);
+      const netGross = Math.max(0, +(grossAmount - discountAmount).toFixed(2));
+      const gstRate = Number(item.gstRate ?? product?.gstRate ?? 18);
+
+      // Prices in FMCG distribution are GST-inclusive; extract taxable & GST components cleanly
+      const taxableAmount = +(netGross / (1 + gstRate / 100)).toFixed(2);
+      const taxAmount = +(netGross - taxableAmount).toFixed(2);
+      const cgstAmount = isInterstate ? 0 : +(taxAmount / 2).toFixed(2);
+      const sgstAmount = isInterstate ? 0 : +(taxAmount - cgstAmount).toFixed(2);
+      const igstAmount = isInterstate ? taxAmount : 0;
+
+      subtotal += grossAmount;
+      totalItemDiscount += discountAmount;
+      totalTaxable += taxableAmount;
+      totalCgst += cgstAmount;
+      totalSgst += sgstAmount;
+      totalTax += taxAmount;
+
+      return {
+        productId: item.productId,
+        sku: product?.sku || item.sku || 'SKU-GEN',
+        productName: product?.name || item.productName || 'Item',
+        brand: product?.brand || item.brand || 'General',
+        category: (product?.category || 'Biscuits & Bakery') as any,
+        hsnCode: product?.hsnCode || item.hsnCode || '19053100',
+        gstRate,
+        cases,
+        loosePcs,
+        totalPieces,
+        unitPrice,
+        unitPricePiece: unitPrice,
+        grossAmount,
+        discountAmount,
+        discountPercentage: discPct || undefined,
+        taxableAmount,
+        cgstAmount,
+        sgstAmount,
+        igstAmount,
+        totalAmount: netGross,
+        netTotal: netGross,
+        batchNumber: item.batchNumber || product?.batches?.[0]?.batchNumber
+      };
+    });
+
+    const extraDiscount = Math.max(0, Number(body.additionalDiscount) || 0);
+    const deliveryCharge = Math.max(0, Number(body.deliveryCharge) || 0);
+    const totalDiscount = +(totalItemDiscount + extraDiscount).toFixed(2);
+    const rawNet = Math.max(0, subtotal - totalDiscount + deliveryCharge);
+    const autoRoundOff = body.roundOffEnabled !== false;
+    const grandTotal = autoRoundOff ? Math.round(rawNet) : +rawNet.toFixed(2);
+    const roundOff = +(grandTotal - rawNet).toFixed(2);
+
+    const existingOrdersCount = db.getOrders().length;
+    const year = new Date().getFullYear();
+    const seq = String(existingOrdersCount + 1001).padStart(4, '0');
+    const invoiceNumber = (body.invoiceNumber && String(body.invoiceNumber).trim())
+      ? String(body.invoiceNumber).trim()
+      : `INV-${year}-${seq}`;
+
+    const requestedPaid = Math.max(0, Math.min(grandTotal, Number(body.amountPaid) || 0));
+    const paymentMode = body.paymentMode || (requestedPaid > 0 ? 'cash' : 'credit');
+
+    // Save order with amountPaid = 0 first so saveOrder atomically deducts stock
+    // and debits the full grandTotal onto the party ledger without double-counting payment.
+    const order: Order = {
+      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      orderNumber: invoiceNumber,
+      invoiceNumber,
+      retailerId,
+      retailerName,
+      retailerPhone,
+      retailerAddress,
+      retailerGstin,
+      beatName,
+      salesmanId: body.salesmanId || undefined,
+      salesmanName: body.salesmanName || req.user?.name || 'Admin Billing',
+      orderDate: invoiceDate,
+      expectedDeliveryDate: dueDate,
+      dueDate,
+      items: calculatedItems,
+      subtotal: +subtotal.toFixed(2),
+      totalDiscount,
+      totalTaxable: +totalTaxable.toFixed(2),
+      totalCgst: +totalCgst.toFixed(2),
+      totalSgst: +totalSgst.toFixed(2),
+      totalTax: +totalTax.toFixed(2),
+      deliveryCharge,
+      roundOff,
+      grandTotal,
+      finalPayableAmount: grandTotal,
+      amountPaid: 0,
+      outstandingAmount: grandTotal,
+      status: body.status || 'confirmed',
+      paymentStatus: 'unpaid',
+      paymentMode: paymentMode as any,
+      isInterstate,
+      notes: body.notes ? String(body.notes).trim() : undefined,
+      billingSource: 'billing_console'
+    };
+
+    const savedOrder = db.saveOrder(order);
+
+    let recordedPayment: PaymentRecord | null = null;
+    if (requestedPaid > 0) {
+      recordedPayment = db.recordPayment({
+        id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        receiptNumber: `RCP-${year}-${Math.floor(1000 + Math.random() * 9000)}`,
+        retailerId,
+        retailerName,
+        orderId: savedOrder.id,
+        orderNumber: savedOrder.invoiceNumber || savedOrder.orderNumber,
+        amount: requestedPaid,
+        paymentMode: (paymentMode === 'credit' || paymentMode === 'qr' ? 'upi' : paymentMode) as any,
+        transactionRef: body.transactionRef ? String(body.transactionRef).trim() : `BILL-${Date.now().toString().slice(-6)}`,
+        paymentDate: invoiceDate,
+        collectedByRole: 'admin',
+        collectorName: req.user?.name || 'Admin Billing',
+        status: 'confirmed',
+        notes: `Received against bill ${savedOrder.invoiceNumber || savedOrder.orderNumber}`
+      });
+    }
+
+    const freshOrder = db.getOrderById(savedOrder.id) || savedOrder;
+    res.json({ order: freshOrder, payment: recordedPayment });
+  } catch (err: any) {
+    console.error('[POST /api/billing/sales-invoice] Error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to generate sales invoice' });
+  }
+});
+
+app.get('/api/billing/purchases', requireRoles(['admin', 'accounts']), (req, res) => {
+  res.json(db.getPurchaseBills());
+});
+
+app.post('/api/billing/purchases', requireRoles(['admin', 'accounts']), (req, res) => {
+  try {
+    const body = req.body || {};
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (!body.supplierName || !String(body.supplierName).trim()) {
+      return res.status(400).json({ error: 'Supplier name is required.' });
+    }
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: 'At least one purchase item is required.' });
+    }
+
+    const products = db.getProducts();
+    let subtotal = 0;
+    let totalTax = 0;
+
+    const items: PurchaseBillItem[] = rawItems.map((item: any) => {
+      const product = products.find(p => p.id === item.productId);
+      const ppc = Math.max(1, Number(product?.piecesPerCase) || 24);
+      const cases = Math.max(0, Number(item.cases) || 0);
+      const loosePcs = Math.max(0, Number(item.loosePcs) || 0);
+      const totalPieces = (cases * ppc) + loosePcs;
+      const purchaseRatePiece = Math.max(0, Number(item.purchaseRatePiece ?? product?.wholesalePricePiece ?? 0));
+      const gstRate = Number(item.gstRate ?? product?.gstRate ?? 18);
+      const totalAmount = +(totalPieces * purchaseRatePiece).toFixed(2);
+      const taxableAmount = +(totalAmount / (1 + gstRate / 100)).toFixed(2);
+      const taxAmount = +(totalAmount - taxableAmount).toFixed(2);
+
+      subtotal += taxableAmount;
+      totalTax += taxAmount;
+
+      return {
+        productId: item.productId,
+        sku: product?.sku || item.sku || 'SKU',
+        productName: product?.name || item.productName || 'Product',
+        hsnCode: product?.hsnCode || item.hsnCode,
+        batchNumber: (item.batchNumber && String(item.batchNumber).trim()) || `BATCH-${Date.now().toString().slice(-4)}`,
+        mfgDate: item.mfgDate || new Date().toISOString().split('T')[0],
+        expiryDate: item.expiryDate || new Date(Date.now() + 180 * 86400000).toISOString().split('T')[0],
+        cases,
+        loosePcs,
+        totalPieces,
+        purchaseRatePiece,
+        gstRate,
+        taxableAmount,
+        taxAmount,
+        totalAmount
+      };
+    });
+
+    const grandTotal = Math.round(subtotal + totalTax);
+    const amountPaid = Math.max(0, Math.min(grandTotal, Number(body.amountPaid) || 0));
+    const balanceDue = Math.max(0, grandTotal - amountPaid);
+    const paymentStatus = balanceDue === 0 && grandTotal > 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+
+    const bill: PurchaseBill = {
+      id: `pur_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      billNumber: (body.billNumber && String(body.billNumber).trim()) || `PUR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      supplierName: String(body.supplierName).trim(),
+      supplierPhone: body.supplierPhone ? String(body.supplierPhone).trim() : undefined,
+      supplierGstin: body.supplierGstin ? String(body.supplierGstin).trim().toUpperCase() : undefined,
+      billDate: body.billDate ? new Date(body.billDate).toISOString() : new Date().toISOString(),
+      dueDate: body.dueDate || undefined,
+      items,
+      subtotal: +subtotal.toFixed(2),
+      totalTax: +totalTax.toFixed(2),
+      grandTotal,
+      amountPaid,
+      balanceDue,
+      paymentMode: body.paymentMode || (amountPaid > 0 ? 'bank_transfer' : 'credit'),
+      paymentStatus,
+      notes: body.notes ? String(body.notes).trim() : undefined,
+      createdBy: req.user?.name || 'Admin Billing',
+      createdAt: new Date().toISOString()
+    };
+
+    const created = db.createPurchaseBill(bill);
+    res.json(created);
+  } catch (err: any) {
+    console.error('[POST /api/billing/purchases] Error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to save purchase bill' });
+  }
+});
+
+app.delete('/api/billing/purchases/:id', requireRoles(['admin']), (req, res) => {
+  const deleted = db.deletePurchaseBill(req.params.id);
+  res.json({ success: deleted });
+});
+
+app.get('/api/billing/returns', requireRoles(['admin', 'accounts']), (req, res) => {
+  res.json(db.getSalesReturns());
+});
+
+app.post('/api/billing/returns', requireRoles(['admin', 'accounts']), (req, res) => {
+  try {
+    const body = req.body || {};
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (!body.retailerId) {
+      return res.status(400).json({ error: 'Party / Retailer is required for a sales return.' });
+    }
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: 'At least one returned item is required.' });
+    }
+
+    const products = db.getProducts();
+    const retailer = db.getRetailerById(body.retailerId);
+
+    let totalReturnAmount = 0;
+    const items: SalesReturnItem[] = rawItems.map((item: any) => {
+      const product = products.find(p => p.id === item.productId);
+      const ppc = Math.max(1, Number(product?.piecesPerCase) || 24);
+      const cases = Math.max(0, Number(item.cases) || 0);
+      const loosePcs = Math.max(0, Number(item.loosePcs) || 0);
+      const totalPieces = (cases * ppc) + loosePcs;
+      const unitPrice = Math.max(0, Number(item.unitPrice ?? product?.wholesalePricePiece ?? 0));
+      const gstRate = Number(item.gstRate ?? product?.gstRate ?? 18);
+      const totalAmount = +(totalPieces * unitPrice).toFixed(2);
+      totalReturnAmount += totalAmount;
+
+      return {
+        productId: item.productId,
+        sku: product?.sku || item.sku || 'SKU',
+        productName: product?.name || item.productName || 'Product',
+        cases,
+        loosePcs,
+        totalPieces,
+        unitPrice,
+        gstRate,
+        totalAmount
+      };
+    });
+
+    const salesReturn: SalesReturn = {
+      id: `crn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      creditNoteNumber: (body.creditNoteNumber && String(body.creditNoteNumber).trim()) || `CN-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      originalOrderId: body.originalOrderId || undefined,
+      originalOrderNumber: body.originalOrderNumber || undefined,
+      retailerId: body.retailerId,
+      retailerName: retailer?.storeName || body.retailerName || 'Party',
+      returnDate: body.returnDate ? new Date(body.returnDate).toISOString() : new Date().toISOString(),
+      reason: (body.reason && String(body.reason).trim()) || 'Goods returned by party',
+      items,
+      totalReturnAmount: Math.round(totalReturnAmount),
+      restockInventory: body.restockInventory !== false,
+      createdBy: req.user?.name || 'Admin Billing',
+      createdAt: new Date().toISOString()
+    };
+
+    const created = db.createSalesReturn(salesReturn);
+    res.json(created);
+  } catch (err: any) {
+    console.error('[POST /api/billing/returns] Error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to record sales return' });
+  }
+});
+
+app.delete('/api/billing/returns/:id', requireRoles(['admin']), (req, res) => {
+  const deleted = db.deleteSalesReturn(req.params.id);
+  res.json({ success: deleted });
+});
+
+// ============================================================================
+// Invoice Print Studio Settings (Page Size, Margins, Thermal/Sheet, Template)
+// ============================================================================
+
+app.get('/api/settings/invoice-print', (req, res) => {
+  res.json({ settings: db.getInvoicePrintSettings() });
+});
+
+app.post('/api/settings/invoice-print', requireRoles(['admin', 'accounts']), (req, res) => {
+  try {
+    const payload = req.body as InvoicePrintSettings;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ error: 'Invalid invoice print settings payload.' });
+    }
+    const saved = db.saveInvoicePrintSettings(payload);
+    res.json({ settings: saved });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to save invoice print settings' });
+  }
+});
+
 // Explicit 404 handler for unmatched /api/* requests so Vite SPA never returns index.html for API calls
 app.all('/api/*', (req, res) => {
   res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
@@ -5277,6 +6054,16 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Aryan Agency FMCG server running on http://0.0.0.0:${PORT}`);
+    // Warm-sync authoritative Supabase product catalog into local cache on boot
+    if (supabaseServer) {
+      fetchProductsFromSupabase(supabaseAdminServer || supabaseServer)
+        .then(list => {
+          if (list) console.log(`[Startup Sync] Synced ${list.length} products from Supabase.`);
+        })
+        .catch(() => {
+          // Handled silently when running in network-isolated environments
+        });
+    }
   });
 
   if (PORT !== 3000) {

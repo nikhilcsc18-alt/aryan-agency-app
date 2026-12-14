@@ -26,11 +26,43 @@ import {
   PayrollStatus,
   Coupon,
   CouponRedemption,
-  UpiDiscountConfig
+  UpiDiscountConfig,
+  PurchaseBill,
+  SalesReturn,
+  InvoicePrintSettings
 } from '../src/types';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const DB_BACKUP_FILE = path.join(DATA_DIR, 'db.json.bak');
+
+// Exact synthetic demo seed products that were previously auto-seeded (ID + SKU pairs).
+// Matching BOTH id AND sku guarantees we never touch any genuine user-added or repurposed product.
+const SYNTHETIC_DEMO_PRODUCTS: Record<string, string[]> = {
+  prd_1: ['PARLE-G-80G'],
+  prd_2: ['BRIT-GD-BUTTER-100G', 'GOOD-DAY-BUTTER-100G'],
+  prd_3: ['AMUL-BUTTER-500G', 'CADBURY-DAIRYMILK-50G'],
+  prd_4: ['MAGGI-2MIN-70G', 'TATA-GOLD-TEA-500G'],
+  prd_5: ['TATA-TEA-PREM-500G', 'AMUL-PURE-GHEE-1L'],
+  prd_6: ['SURF-EXCEL-EASY-1KG', 'AASHIRVAAD-ATTA-10KG'],
+  prd_7: ['COLGATE-MAXFRESH-150G'],
+  prd_8: ['CADBURY-DAIRY-MILK-SILK'],
+  prd_9: ['LAYS-MAGIC-MASALA-50G'],
+  prd_10: ['FORTUNE-SUNFLOWER-1L'],
+  prd_11: ['DETTOL-ORIGINAL-SOAP-125G'],
+  prd_12: ['HALDIRAM-ALOO-BHUJIA-400G', 'HLD-AB-400G'],
+  prd_13: ['KURK-CHUTNEY-60G'],
+  prd_14: ['LAYS-CLASSIC-52G'],
+  prd_15: ['HB-DIAPER-S1']
+};
+
+export function isSyntheticDemoProduct(p: any): boolean {
+  if (!p || typeof p.id !== 'string') return false;
+  const expectedSkus = SYNTHETIC_DEMO_PRODUCTS[p.id];
+  if (!expectedSkus) return false;
+  const sku = String(p.sku || p.product_sku || p.productSku || '').trim().toUpperCase();
+  return expectedSkus.includes(sku);
+}
 
 export interface AppVersionConfig {
   version: string;
@@ -78,6 +110,9 @@ export interface DatabaseSchema {
   coupons?: Coupon[];
   couponRedemptions?: CouponRedemption[];
   upiDiscountConfig?: UpiDiscountConfig;
+  purchaseBills?: PurchaseBill[];
+  salesReturns?: SalesReturn[];
+  invoicePrintSettings?: InvoicePrintSettings;
 }
 
 function getBannerMainImageUrl(): string {
@@ -403,392 +438,9 @@ const INITIAL_DATA: DatabaseSchema = {
       avatarUrl: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=150&auto=format&fit=crop&q=80'
     }
   ],
-  products: [
-    {
-      id: 'prd_1',
-      sku: 'PARLE-G-80G',
-      name: 'Parle-G Glucose Biscuit (80g)',
-      brand: 'Parle',
-      category: 'Biscuits & Bakery',
-      hsnCode: '19053100',
-      gstRate: 18,
-      piecesPerCase: 60,
-      mrpPiece: 10,
-      wholesalePricePiece: 8.40,
-      casePrice: 504,
-      currentStockCases: 85,
-      currentStockLoosePcs: 14,
-      reorderLevelCases: 25,
-      imageUrl: 'https://images.unsplash.com/photo-1558961363-fa8fdf82db35?w=500&auto=format&fit=crop&q=80',
-      description: 'Original glucose energy biscuit, India’s largest selling brand. 80g standard retail pack.',
-      batches: [
-        {
-          batchNumber: 'PAR-26A-01',
-          mfgDate: '2026-07-10',
-          expiryDate: '2027-01-10',
-          stockCases: 50,
-          stockLoosePcs: 14,
-          warehouseBin: 'A-01-01'
-        },
-        {
-          batchNumber: 'PAR-26B-02',
-          mfgDate: '2026-08-01',
-          expiryDate: '2027-02-01',
-          stockCases: 35,
-          stockLoosePcs: 0,
-          warehouseBin: 'A-01-02'
-        }
-      ],
-      activeScheme: {
-        id: 'sch_1',
-        title: 'Monsoon Volume Booster',
-        description: 'Order 5+ cases and get 6 loose packs free',
-        minQtyCases: 5,
-        freeQtyPcs: 6,
-        isActive: true
-      }
-    },
-    {
-      id: 'prd_2',
-      sku: 'BRIT-GD-BUTTER-100G',
-      name: 'Britannia Good Day Butter Cookies (100g)',
-      brand: 'Britannia',
-      category: 'Biscuits & Bakery',
-      hsnCode: '19053100',
-      gstRate: 18,
-      piecesPerCase: 48,
-      mrpPiece: 20,
-      wholesalePricePiece: 16.80,
-      casePrice: 806.40,
-      currentStockCases: 62,
-      currentStockLoosePcs: 8,
-      reorderLevelCases: 20,
-      imageUrl: 'https://images.unsplash.com/photo-1590080875515-8a3a8dc5735e?w=500&auto=format&fit=crop&q=80',
-      description: 'Rich buttery cookies with a delightful crunch and smile pattern.',
-      batches: [
-        {
-          batchNumber: 'BRT-GD-991',
-          mfgDate: '2026-06-15',
-          expiryDate: '2026-12-15',
-          stockCases: 62,
-          stockLoosePcs: 8,
-          warehouseBin: 'A-02-01'
-        }
-      ],
-      activeScheme: {
-        id: 'sch_2',
-        title: 'Smile Scheme',
-        description: '3% cash discount on booking 10+ cases',
-        minQtyCases: 10,
-        discountPercentage: 3,
-        isActive: true
-      }
-    },
-    {
-      id: 'prd_3',
-      sku: 'AMUL-BUTTER-500G',
-      name: 'Amul Pasteurised Butter (500g)',
-      brand: 'Amul',
-      category: 'Dairy & Refrigerated',
-      hsnCode: '04051000',
-      gstRate: 12,
-      piecesPerCase: 20,
-      mrpPiece: 275,
-      wholesalePricePiece: 248.00,
-      casePrice: 4960.00,
-      currentStockCases: 18,
-      currentStockLoosePcs: 5,
-      reorderLevelCases: 15,
-      imageUrl: 'https://images.unsplash.com/photo-1589985270826-4b7bb135bc9d?w=500&auto=format&fit=crop&q=80',
-      description: 'The Taste of India. Delicious creamy pasteurised butter.',
-      batches: [
-        {
-          batchNumber: 'AML-BT-2026-08',
-          mfgDate: '2026-08-10',
-          expiryDate: '2026-11-10',
-          stockCases: 18,
-          stockLoosePcs: 5,
-          warehouseBin: 'COLD-01'
-        }
-      ]
-    },
-    {
-      id: 'prd_4',
-      sku: 'MAGGI-2MIN-70G',
-      name: 'Maggi 2-Minute Masala Noodles (70g)',
-      brand: 'Nestle',
-      category: 'Spices & Staples',
-      hsnCode: '19023010',
-      gstRate: 12,
-      piecesPerCase: 96,
-      mrpPiece: 14,
-      wholesalePricePiece: 11.90,
-      casePrice: 1142.40,
-      currentStockCases: 110,
-      currentStockLoosePcs: 22,
-      reorderLevelCases: 30,
-      imageUrl: 'https://images.unsplash.com/photo-1612927601601-6638404737ce?w=500&auto=format&fit=crop&q=80',
-      description: 'India’s favorite instant masala noodles with authentic signature tastemaker.',
-      batches: [
-        {
-          batchNumber: 'NES-MAG-882',
-          mfgDate: '2026-07-20',
-          expiryDate: '2027-04-20',
-          stockCases: 110,
-          stockLoosePcs: 22,
-          warehouseBin: 'B-01-04'
-        }
-      ],
-      activeScheme: {
-        id: 'sch_4',
-        title: 'Noodle Dhamaka',
-        description: 'Flat ₹40 discount per case for 4+ cases',
-        minQtyCases: 4,
-        discountFlatRs: 40,
-        isActive: true
-      }
-    },
-    {
-      id: 'prd_5',
-      sku: 'TATA-TEA-PREM-500G',
-      name: 'Tata Tea Premium Desh Ki Chai (500g)',
-      brand: 'Tata',
-      category: 'Beverages',
-      hsnCode: '09024020',
-      gstRate: 5,
-      piecesPerCase: 24,
-      mrpPiece: 310,
-      wholesalePricePiece: 268.00,
-      casePrice: 6432.00,
-      currentStockCases: 42,
-      currentStockLoosePcs: 11,
-      reorderLevelCases: 15,
-      imageUrl: 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?w=500&auto=format&fit=crop&q=80',
-      description: 'Unique blend of big tea leaves for aroma and small tea grains for strong taste.',
-      batches: [
-        {
-          batchNumber: 'TAT-TEA-554',
-          mfgDate: '2026-06-01',
-          expiryDate: '2027-06-01',
-          stockCases: 42,
-          stockLoosePcs: 11,
-          warehouseBin: 'B-02-01'
-        }
-      ]
-    },
-    {
-      id: 'prd_6',
-      sku: 'SURF-EXCEL-EASY-1KG',
-      name: 'Surf Excel Easy Wash Detergent Powder (1kg)',
-      brand: 'Hindustan Unilever',
-      category: 'Household & Hygiene',
-      hsnCode: '34022010',
-      gstRate: 18,
-      piecesPerCase: 18,
-      mrpPiece: 145,
-      wholesalePricePiece: 122.50,
-      casePrice: 2205.00,
-      currentStockCases: 54,
-      currentStockLoosePcs: 4,
-      reorderLevelCases: 20,
-      imageUrl: 'https://images.unsplash.com/photo-1583947215259-38e31be8751f?w=500&auto=format&fit=crop&q=80',
-      description: 'Superior stain removal technology with fine washing powder.',
-      batches: [
-        {
-          batchNumber: 'HUL-SRF-102',
-          mfgDate: '2026-05-18',
-          expiryDate: '2028-05-18',
-          stockCases: 54,
-          stockLoosePcs: 4,
-          warehouseBin: 'C-01-02'
-        }
-      ],
-      activeScheme: {
-        id: 'sch_6',
-        title: 'Clean Wash Promo',
-        description: 'Get 1 pack free with every 3 cases booked',
-        minQtyCases: 3,
-        freeQtyPcs: 1,
-        isActive: true
-      }
-    },
-    {
-      id: 'prd_7',
-      sku: 'COLGATE-MAXFRESH-150G',
-      name: 'Colgate MaxFresh Peppermint Toothpaste (150g)',
-      brand: 'Colgate-Palmolive',
-      category: 'Personal Care',
-      hsnCode: '33061020',
-      gstRate: 18,
-      piecesPerCase: 36,
-      mrpPiece: 120,
-      wholesalePricePiece: 98.00,
-      casePrice: 3528.00,
-      currentStockCases: 38,
-      currentStockLoosePcs: 15,
-      reorderLevelCases: 15,
-      imageUrl: 'https://images.unsplash.com/photo-1559656914-a30970c1affd?w=500&auto=format&fit=crop&q=80',
-      description: 'Infused with cooling crystals for intense freshness and germ protection.',
-      batches: [
-        {
-          batchNumber: 'CLG-MX-404',
-          mfgDate: '2026-06-25',
-          expiryDate: '2028-06-25',
-          stockCases: 38,
-          stockLoosePcs: 15,
-          warehouseBin: 'C-02-03'
-        }
-      ]
-    },
-    {
-      id: 'prd_8',
-      sku: 'CADBURY-DAIRY-MILK-SILK',
-      name: 'Cadbury Dairy Milk Silk Chocolate (60g)',
-      brand: 'Mondelez',
-      category: 'Confectionery & Chocolates',
-      hsnCode: '18063100',
-      gstRate: 18,
-      piecesPerCase: 40,
-      mrpPiece: 80,
-      wholesalePricePiece: 67.20,
-      casePrice: 2688.00,
-      currentStockCases: 28,
-      currentStockLoosePcs: 12,
-      reorderLevelCases: 12,
-      imageUrl: 'https://images.unsplash.com/photo-1548907040-4baa42d10919?w=500&auto=format&fit=crop&q=80',
-      description: 'Smooth, creamy chocolate crafted with pure dairy milk indulgence.',
-      batches: [
-        {
-          batchNumber: 'MDZ-SLK-771',
-          mfgDate: '2026-07-05',
-          expiryDate: '2027-01-05',
-          stockCases: 28,
-          stockLoosePcs: 12,
-          warehouseBin: 'COLD-02'
-        }
-      ]
-    },
-    {
-      id: 'prd_9',
-      sku: 'LAYS-MAGIC-MASALA-50G',
-      name: 'Lay\'s India\'s Magic Masala Potato Chips (50g)',
-      brand: 'PepsiCo',
-      category: 'Snacks & Namkeen',
-      hsnCode: '20052000',
-      gstRate: 12,
-      piecesPerCase: 50,
-      mrpPiece: 20,
-      wholesalePricePiece: 16.50,
-      casePrice: 825.00,
-      currentStockCases: 74,
-      currentStockLoosePcs: 19,
-      reorderLevelCases: 25,
-      imageUrl: 'https://images.unsplash.com/photo-1566478989037-eec170784d0b?w=500&auto=format&fit=crop&q=80',
-      description: 'Crispy ridge-cut potato chips seasoned with authentic Indian spice mix.',
-      batches: [
-        {
-          batchNumber: 'PEP-LAY-331',
-          mfgDate: '2026-08-05',
-          expiryDate: '2026-12-05',
-          stockCases: 74,
-          stockLoosePcs: 19,
-          warehouseBin: 'A-03-01'
-        }
-      ],
-      activeScheme: {
-        id: 'sch_9',
-        title: 'Snack Blast',
-        description: 'Buy 5 cases get 5% instant discount',
-        minQtyCases: 5,
-        discountPercentage: 5,
-        isActive: true
-      }
-    },
-    {
-      id: 'prd_10',
-      sku: 'FORTUNE-SUNFLOWER-1L',
-      name: 'Fortune Sunlite Refined Sunflower Oil (1 Litre Pouch)',
-      brand: 'Adani Wilmar',
-      category: 'Spices & Staples',
-      hsnCode: '15121910',
-      gstRate: 5,
-      piecesPerCase: 12,
-      mrpPiece: 160,
-      wholesalePricePiece: 138.00,
-      casePrice: 1656.00,
-      currentStockCases: 48,
-      currentStockLoosePcs: 6,
-      reorderLevelCases: 20,
-      imageUrl: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=500&auto=format&fit=crop&q=80',
-      description: 'Light, healthy cooking oil enriched with Vitamins A & D.',
-      batches: [
-        {
-          batchNumber: 'AWL-SUN-119',
-          mfgDate: '2026-07-15',
-          expiryDate: '2027-04-15',
-          stockCases: 48,
-          stockLoosePcs: 6,
-          warehouseBin: 'D-01-01'
-        }
-      ]
-    },
-    {
-      id: 'prd_11',
-      sku: 'DETTOL-ORIGINAL-SOAP-125G',
-      name: 'Dettol Original Germ Protection Soap (125g Pack of 4)',
-      brand: 'Reckitt',
-      category: 'Personal Care',
-      hsnCode: '34011110',
-      gstRate: 18,
-      piecesPerCase: 24,
-      mrpPiece: 190,
-      wholesalePricePiece: 158.00,
-      casePrice: 3792.00,
-      currentStockCases: 32,
-      currentStockLoosePcs: 7,
-      reorderLevelCases: 15,
-      imageUrl: 'https://images.unsplash.com/photo-1607006314175-9988185d95d1?w=500&auto=format&fit=crop&q=80',
-      description: 'Trusted antibacterial protection with pine fragrance.',
-      batches: [
-        {
-          batchNumber: 'RKT-DET-621',
-          mfgDate: '2026-06-10',
-          expiryDate: '2028-06-10',
-          stockCases: 32,
-          stockLoosePcs: 7,
-          warehouseBin: 'C-03-01'
-        }
-      ]
-    },
-    {
-      id: 'prd_12',
-      sku: 'HALDIRAM-ALOO-BHUJIA-400G',
-      name: 'Haldiram\'s Nagpur Aloo Bhujia (400g)',
-      brand: 'Haldiram',
-      category: 'Snacks & Namkeen',
-      hsnCode: '21069099',
-      gstRate: 12,
-      piecesPerCase: 24,
-      mrpPiece: 110,
-      wholesalePricePiece: 91.50,
-      casePrice: 2196.00,
-      currentStockCases: 51,
-      currentStockLoosePcs: 14,
-      reorderLevelCases: 18,
-      imageUrl: 'https://images.unsplash.com/photo-1599490659213-e2b9527bd087?w=500&auto=format&fit=crop&q=80',
-      description: 'Spicy potato and tepary bean flour noodles with mint zest.',
-      batches: [
-        {
-          batchNumber: 'HLD-AB-801',
-          mfgDate: '2026-07-28',
-          expiryDate: '2027-01-28',
-          stockCases: 51,
-          stockLoosePcs: 14,
-          warehouseBin: 'A-04-02'
-        }
-      ]
-    }
-  ],
+  // Production isolation: never auto-seed hardcoded demo products.
+  // All products come strictly from the administrator's real catalogue (Supabase / persisted store).
+  products: [],
   retailers: INITIAL_RETAILERS,
   salesmen: [
     {
@@ -840,22 +492,7 @@ const INITIAL_DATA: DatabaseSchema = {
   deliveries: [],
   orders: [],
   payments: [],
-  inventoryLogs: [
-    {
-      id: 'inv_log_1',
-      type: 'inward',
-      productId: 'prd_1',
-      productName: 'Parle-G Glucose Biscuit (80g)',
-      sku: 'PARLE-G-80G',
-      batchNumber: 'PAR-26B-02',
-      cases: 40,
-      loosePcs: 0,
-      referenceId: 'PO-PARLE-891',
-      date: '2026-09-01T08:00:00Z',
-      performedBy: 'Aryan Sharma',
-      reason: 'Fresh factory dispatch received from Parle depot'
-    }
-  ],
+  inventoryLogs: [],
   staffMembers: INITIAL_STAFF_MEMBERS,
   staffAttendance: [],
   staffPayrolls: [],
@@ -915,15 +552,77 @@ class Database {
     this.data = this.loadData();
   }
 
+  private readJsonFileSafely(filePath: string): any | null {
+    try {
+      if (!fs.existsSync(filePath)) return null;
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      if (!raw || !raw.trim()) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   private loadData(): DatabaseSchema {
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
+
+      let parsed: any = null;
       if (fs.existsSync(DB_FILE)) {
-        const raw = fs.readFileSync(DB_FILE, 'utf-8');
-        const parsed = JSON.parse(raw);
+        parsed = this.readJsonFileSafely(DB_FILE);
+        if (!parsed) {
+          // Never silently wipe a corrupted db.json! Preserve it and recover from backup first.
+          const corruptPath = path.join(DATA_DIR, `db.json.corrupt.${Date.now()}`);
+          try {
+            fs.copyFileSync(DB_FILE, corruptPath);
+            console.error(`[DB Recovery] Corrupted db.json preserved at ${corruptPath}`);
+          } catch {}
+          parsed = this.readJsonFileSafely(DB_BACKUP_FILE);
+          if (parsed) {
+            console.warn('[DB Recovery] Restored database successfully from db.json.bak');
+          } else {
+            // Try newest timestamped backup if available
+            const backups = fs.readdirSync(DATA_DIR)
+              .filter(f => f.startsWith('db.json.backup_'))
+              .sort()
+              .reverse();
+            for (const b of backups) {
+              const candidate = this.readJsonFileSafely(path.join(DATA_DIR, b));
+              if (candidate) {
+                parsed = candidate;
+                console.warn(`[DB Recovery] Restored database successfully from ${b}`);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (parsed) {
         let modified = false;
+
+        // Purge legacy hardcoded synthetic demo products (exact demo ID + demo SKU pairs only)
+        // so fake demo items never reappear alongside real administrator products.
+        if (Array.isArray(parsed.products)) {
+          const origProdLen = parsed.products.length;
+          parsed.products = parsed.products.filter((p: any) => !isSyntheticDemoProduct(p));
+          if (parsed.products.length !== origProdLen) {
+            console.log(`[DB Cleanup] Removed ${origProdLen - parsed.products.length} synthetic demo product(s) from local cache.`);
+            modified = true;
+          }
+        } else {
+          parsed.products = [];
+          modified = true;
+        }
+
+        if (Array.isArray(parsed.inventoryLogs)) {
+          const origLogLen = parsed.inventoryLogs.length;
+          parsed.inventoryLogs = parsed.inventoryLogs.filter((l: any) => !['inv_log_1', 'inv_log_2'].includes(l.id));
+          if (parsed.inventoryLogs.length !== origLogLen) modified = true;
+        }
 
         if (Array.isArray(parsed.retailers)) {
           const originalLen = parsed.retailers.length;
@@ -1221,10 +920,11 @@ class Database {
         return parsed;
       }
     } catch (e) {
-      console.error('Failed to read db.json, using initial seed', e);
+      console.error('Failed to read db.json:', e);
     }
-    this.saveData(INITIAL_DATA);
-    return INITIAL_DATA;
+    const fresh = JSON.parse(JSON.stringify(INITIAL_DATA));
+    this.saveData(fresh);
+    return fresh;
   }
 
   private saveData(data: DatabaseSchema) {
@@ -1232,7 +932,20 @@ class Database {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
-      fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
+      const serialized = JSON.stringify(data, null, 2);
+      // Maintain a rolling backup of the previous valid db.json before replacing it
+      if (fs.existsSync(DB_FILE)) {
+        try {
+          const existing = fs.readFileSync(DB_FILE, 'utf-8');
+          if (existing && existing.trim().startsWith('{')) {
+            fs.writeFileSync(DB_BACKUP_FILE, existing, 'utf-8');
+          }
+        } catch {}
+      }
+      // Atomic write via temp file + rename to prevent corruption on crash or concurrent writes
+      const tmpFile = `${DB_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpFile, serialized, 'utf-8');
+      fs.renameSync(tmpFile, DB_FILE);
     } catch (e) {
       console.error('Failed to write db.json', e);
     }
@@ -1310,6 +1023,28 @@ class Database {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Synchronize the local product cache with the authoritative Supabase product catalog.
+   * Only writes to disk when the product list actually changed.
+   */
+  public replaceProductsCache(products: Product[]): void {
+    if (!Array.isArray(products)) return;
+    const normalized = products.map((p: any) => {
+      const sku = p.sku || p.product_sku || p.productSku || p.code || '';
+      return {
+        ...p,
+        sku,
+        product_sku: sku
+      };
+    });
+    const prevJson = JSON.stringify(this.data.products);
+    const nextJson = JSON.stringify(normalized);
+    if (prevJson !== nextJson) {
+      this.data.products = normalized;
+      this.saveData(this.data);
+    }
   }
 
   // Retailers
@@ -1671,23 +1406,42 @@ class Database {
     order.items.forEach(item => {
       const product = this.getProductById(item.productId);
       if (product) {
-        product.currentStockCases = Math.max(0, product.currentStockCases - item.cases);
-        product.currentStockLoosePcs = Math.max(0, product.currentStockLoosePcs - item.loosePcs);
-        
-        // Log movement
-        this.data.inventoryLogs.push({
+        const ppc = Math.max(1, Number(product.piecesPerCase) || 24);
+        const currentTotalPcs = (Math.max(0, Number(product.currentStockCases) || 0) * ppc) + Math.max(0, Number(product.currentStockLoosePcs) || 0);
+        const deductPcs = (Math.max(0, Number(item.cases) || 0) * ppc) + Math.max(0, Number(item.loosePcs) || 0);
+        const remainingPcs = Math.max(0, currentTotalPcs - deductPcs);
+        product.currentStockCases = Math.floor(remainingPcs / ppc);
+        product.currentStockLoosePcs = remainingPcs % ppc;
+
+        // Also decrement first available batch with stock if batches exist
+        if (Array.isArray(product.batches) && product.batches.length > 0) {
+          let leftToDeduct = deductPcs;
+          for (const batch of product.batches) {
+            if (leftToDeduct <= 0) break;
+            const bTotal = (Math.max(0, Number(batch.stockCases) || 0) * ppc) + Math.max(0, Number(batch.stockLoosePcs) || 0);
+            if (bTotal <= 0) continue;
+            const take = Math.min(bTotal, leftToDeduct);
+            const bRem = bTotal - take;
+            batch.stockCases = Math.floor(bRem / ppc);
+            batch.stockLoosePcs = bRem % ppc;
+            leftToDeduct -= take;
+          }
+        }
+
+        // Log movement at top of log
+        this.data.inventoryLogs.unshift({
           id: `inv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
           type: 'outward_dispatch',
           productId: product.id,
           productName: product.name,
           sku: product.sku,
-          batchNumber: product.batches[0]?.batchNumber || 'DEFAULT',
+          batchNumber: item.batchNumber || product.batches?.[0]?.batchNumber || 'DEFAULT',
           cases: item.cases,
           loosePcs: item.loosePcs,
-          referenceId: order.orderNumber,
+          referenceId: order.invoiceNumber || order.orderNumber,
           date: new Date().toISOString(),
-          performedBy: order.salesmanName || 'System',
-          reason: `Order ${order.orderNumber} for ${order.retailerName}`
+          performedBy: order.salesmanName || 'Billing Console',
+          reason: `Bill ${order.invoiceNumber || order.orderNumber} for ${order.retailerName}`
         });
 
         this.saveProduct(product);
@@ -1749,16 +1503,17 @@ class Database {
   public logInventoryMovement(movement: InventoryMovement): InventoryMovement {
     this.data.inventoryLogs.unshift(movement);
     
-    // update product stock
+    // update product stock using total pieces math so loose pcs roll over cleanly
     const product = this.getProductById(movement.productId);
     if (product) {
-      if (movement.type === 'inward' || movement.type === 'return_inward') {
-        product.currentStockCases += movement.cases;
-        product.currentStockLoosePcs += movement.loosePcs;
-      } else {
-        product.currentStockCases = Math.max(0, product.currentStockCases - movement.cases);
-        product.currentStockLoosePcs = Math.max(0, product.currentStockLoosePcs - movement.loosePcs);
-      }
+      const ppc = Math.max(1, Number(product.piecesPerCase) || 24);
+      const currentTotalPcs = (Math.max(0, Number(product.currentStockCases) || 0) * ppc) + Math.max(0, Number(product.currentStockLoosePcs) || 0);
+      const deltaPcs = (Math.max(0, Number(movement.cases) || 0) * ppc) + Math.max(0, Number(movement.loosePcs) || 0);
+      const nextTotalPcs = (movement.type === 'inward' || movement.type === 'return_inward')
+        ? currentTotalPcs + deltaPcs
+        : Math.max(0, currentTotalPcs - deltaPcs);
+      product.currentStockCases = Math.floor(nextTotalPcs / ppc);
+      product.currentStockLoosePcs = nextTotalPcs % ppc;
       this.saveProduct(product);
     }
 
@@ -2960,6 +2715,171 @@ class Database {
     };
     this.saveData(this.data);
     return this.data.upiDiscountConfig;
+  }
+
+  // ============================================================================
+  // Billing Console: Purchase Bills (Stock Inward) & Sales Returns (Credit Notes)
+  // ============================================================================
+
+  public getPurchaseBills(): PurchaseBill[] {
+    return this.data.purchaseBills || [];
+  }
+
+  public createPurchaseBill(bill: PurchaseBill): PurchaseBill {
+    if (!Array.isArray(this.data.purchaseBills)) {
+      this.data.purchaseBills = [];
+    }
+    this.data.purchaseBills.unshift(bill);
+
+    // Automatically add stock & log inward movement for each item
+    for (const item of bill.items) {
+      const product = this.getProductById(item.productId);
+      if (product) {
+        const ppc = Math.max(1, Number(product.piecesPerCase) || 24);
+        const currentTotalPcs = (Math.max(0, Number(product.currentStockCases) || 0) * ppc) + Math.max(0, Number(product.currentStockLoosePcs) || 0);
+        const addPcs = (Math.max(0, Number(item.cases) || 0) * ppc) + Math.max(0, Number(item.loosePcs) || 0);
+        const nextTotalPcs = currentTotalPcs + addPcs;
+        product.currentStockCases = Math.floor(nextTotalPcs / ppc);
+        product.currentStockLoosePcs = nextTotalPcs % ppc;
+
+        if (!Array.isArray(product.batches)) product.batches = [];
+        const batchNo = item.batchNumber || `PUR-${Date.now().toString().slice(-4)}`;
+        const existingBatch = product.batches.find(b => b.batchNumber === batchNo);
+        if (existingBatch) {
+          existingBatch.stockCases += Number(item.cases) || 0;
+          existingBatch.stockLoosePcs += Number(item.loosePcs) || 0;
+        } else {
+          product.batches.push({
+            batchNumber: batchNo,
+            mfgDate: item.mfgDate || bill.billDate.split('T')[0],
+            expiryDate: item.expiryDate || new Date(Date.now() + 180 * 86400000).toISOString().split('T')[0],
+            stockCases: Number(item.cases) || 0,
+            stockLoosePcs: Number(item.loosePcs) || 0,
+            warehouseBin: 'PURCHASE-BAY'
+          });
+        }
+
+        this.data.inventoryLogs.unshift({
+          id: `inv_pur_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          type: 'inward',
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          batchNumber: batchNo,
+          cases: Number(item.cases) || 0,
+          loosePcs: Number(item.loosePcs) || 0,
+          referenceId: bill.billNumber,
+          date: bill.billDate || new Date().toISOString(),
+          performedBy: bill.createdBy || 'Admin Billing',
+          reason: `Purchase Bill ${bill.billNumber} from ${bill.supplierName}`
+        });
+
+        this.saveProduct(product);
+      }
+    }
+
+    this.saveData(this.data);
+    return bill;
+  }
+
+  public deletePurchaseBill(id: string): boolean {
+    if (!Array.isArray(this.data.purchaseBills)) return false;
+    const before = this.data.purchaseBills.length;
+    this.data.purchaseBills = this.data.purchaseBills.filter(b => b.id !== id);
+    if (this.data.purchaseBills.length !== before) {
+      this.saveData(this.data);
+      return true;
+    }
+    return false;
+  }
+
+  public getSalesReturns(): SalesReturn[] {
+    return this.data.salesReturns || [];
+  }
+
+  public createSalesReturn(salesReturn: SalesReturn): SalesReturn {
+    if (!Array.isArray(this.data.salesReturns)) {
+      this.data.salesReturns = [];
+    }
+    this.data.salesReturns.unshift(salesReturn);
+
+    // 1. Optionally restock returned items into inventory
+    if (salesReturn.restockInventory) {
+      for (const item of salesReturn.items) {
+        const product = this.getProductById(item.productId);
+        if (product) {
+          const ppc = Math.max(1, Number(product.piecesPerCase) || 24);
+          const currentTotalPcs = (Math.max(0, Number(product.currentStockCases) || 0) * ppc) + Math.max(0, Number(product.currentStockLoosePcs) || 0);
+          const addPcs = (Math.max(0, Number(item.cases) || 0) * ppc) + Math.max(0, Number(item.loosePcs) || 0);
+          const nextTotalPcs = currentTotalPcs + addPcs;
+          product.currentStockCases = Math.floor(nextTotalPcs / ppc);
+          product.currentStockLoosePcs = nextTotalPcs % ppc;
+
+          this.data.inventoryLogs.unshift({
+            id: `inv_ret_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            type: 'return_inward',
+            productId: product.id,
+            productName: product.name,
+            sku: product.sku,
+            batchNumber: product.batches?.[0]?.batchNumber || 'RETURN',
+            cases: Number(item.cases) || 0,
+            loosePcs: Number(item.loosePcs) || 0,
+            referenceId: salesReturn.creditNoteNumber,
+            date: salesReturn.returnDate || new Date().toISOString(),
+            performedBy: salesReturn.createdBy || 'Admin Billing',
+            reason: `Sales Return ${salesReturn.creditNoteNumber} (${salesReturn.retailerName}): ${salesReturn.reason}`
+          });
+
+          this.saveProduct(product);
+        }
+      }
+    }
+
+    // 2. Credit party ledger (reduce outstanding)
+    if (salesReturn.retailerId && salesReturn.totalReturnAmount > 0) {
+      this.updateRetailerOutstanding(salesReturn.retailerId, -salesReturn.totalReturnAmount);
+    }
+
+    // 3. Adjust original order balance if linked
+    if (salesReturn.originalOrderId) {
+      const order = this.getOrderById(salesReturn.originalOrderId);
+      if (order) {
+        order.outstandingAmount = Math.max(0, order.outstandingAmount - salesReturn.totalReturnAmount);
+        if (order.outstandingAmount <= 0) {
+          order.paymentStatus = 'paid';
+        } else if (order.amountPaid > 0) {
+          order.paymentStatus = 'partial';
+        }
+      }
+    }
+
+    this.saveData(this.data);
+    return salesReturn;
+  }
+
+  public deleteSalesReturn(id: string): boolean {
+    if (!Array.isArray(this.data.salesReturns)) return false;
+    const before = this.data.salesReturns.length;
+    this.data.salesReturns = this.data.salesReturns.filter(r => r.id !== id);
+    if (this.data.salesReturns.length !== before) {
+      this.saveData(this.data);
+      return true;
+    }
+    return false;
+  }
+
+  public getInvoicePrintSettings(): InvoicePrintSettings | null {
+    return this.data.invoicePrintSettings || null;
+  }
+
+  public saveInvoicePrintSettings(settings: InvoicePrintSettings): InvoicePrintSettings {
+    const saved: InvoicePrintSettings = {
+      ...settings,
+      updatedAt: new Date().toISOString()
+    };
+    this.data.invoicePrintSettings = saved;
+    this.saveData(this.data);
+    return saved;
   }
 }
 

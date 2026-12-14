@@ -92,3 +92,49 @@
   color: #991b1b;
   border: 1px solid #fecaca;
 }
+
+/* ============================================================================
+   Invoice Print Engine: Isolate ONLY the invoice portal during window.print()
+   ============================================================================ */
+.invoice-print-only-portal {
+  display: none;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* When an active invoice print portal exists, hide the entire React app shell */
+  body.printing-invoice-document #root {
+    display: none !important;
+  }
+
+  body.printing-invoice-document .invoice-print-only-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .invoice-print-copy-break {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .invoice-print-copy-break:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+}
+

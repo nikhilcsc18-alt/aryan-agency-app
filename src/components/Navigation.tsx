@@ -24,9 +24,12 @@ import {
   BookOpen,
   UserCheck,
   Award,
-  Tag
+  Tag,
+  Receipt,
+  Printer
 } from 'lucide-react';
 import { NavTab } from '../types';
+import { ApnaStoreVectorIcon } from './AryanAgencyLogo';
 export type { NavTab };
 
 interface NavigationProps {
@@ -75,6 +78,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   if (currentRole === 'admin') {
     navItems.push(
       { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-5 h-5" />, description: 'FMCG Metrics & Analytics' },
+      { id: 'billing', label: 'Billing Book & Khata', icon: <Receipt className="w-5 h-5" />, description: 'GST Bills, Party Ledger & Stock' },
+      { id: 'invoice_print', label: 'Invoice Print Setup', icon: <Printer className="w-5 h-5" />, description: 'Page, Margins, Thermal & Formats' },
       { id: 'verifications', label: 'Store Verifications', icon: <ShieldCheck className="w-5 h-5" />, badge: pendingVerificationsBadge, description: 'KYC & Approval Timeline' },
       { id: 'orders', label: 'Orders & Dispatch', icon: <ShoppingCart className="w-5 h-5" />, badge: ordersBadge, description: 'Bookings & Invoicing' },
       { id: 'coupons', label: 'Coupons & Offers', icon: <Tag className="w-5 h-5" />, description: 'Honey Bunny & UPI Discount' },
@@ -109,6 +114,8 @@ export const Navigation: React.FC<NavigationProps> = ({
     );
   } else if (currentRole === 'accounts') {
     navItems.push(
+      { id: 'billing', label: 'Billing Book & Khata', icon: <Receipt className="w-5 h-5" />, description: 'GST Bills, Party Ledger & Stock' },
+      { id: 'invoice_print', label: 'Invoice Print Setup', icon: <Printer className="w-5 h-5" />, description: 'Page, Margins, Thermal & Formats' },
       { id: 'reports', label: 'Reports & Intelligence', icon: <BarChart3 className="w-5 h-5" />, description: 'Sales, GST, Ledger & Margin' },
       { id: 'payments', label: 'Payments & Ledger', icon: <IndianRupee className="w-5 h-5" /> },
       { id: 'retailers', label: 'Retailer Outstandings & Limits', icon: <Store className="w-5 h-5" /> },
@@ -153,11 +160,14 @@ export const Navigation: React.FC<NavigationProps> = ({
           {/* Sidebar Header & Collapse Toggle */}
           <div className="p-3.5 border-b border-slate-800/80 flex items-center justify-between">
             {!isSidebarCollapsed && (
-              <div className="flex items-center space-x-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-[11px] font-black uppercase tracking-widest text-slate-300">
-                  Admin Console
-                </span>
+              <div className="flex items-center space-x-2.5">
+                <ApnaStoreVectorIcon size={28} className="ring-1 ring-amber-400/30" />
+                <div className="flex items-center space-x-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="text-[11px] font-black uppercase tracking-widest text-slate-200">
+                    Admin Console
+                  </span>
+                </div>
               </div>
             )}
             <button
@@ -437,19 +447,21 @@ export const Navigation: React.FC<NavigationProps> = ({
             
             {/* Drawer Header */}
             <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-[#0B132B]">
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-500" />
-                  <span className="text-sm font-black uppercase tracking-wider text-white">
-                    Apna <span className="text-[#F59E0B]">Store</span>
-                  </span>
+              <div className="flex items-center space-x-3 min-w-0">
+                <ApnaStoreVectorIcon size={44} className="ring-1 ring-amber-400/40 shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center space-x-1.5">
+                    <span className="text-sm font-black uppercase tracking-wider text-white">
+                      Apna <span className="text-[#F59E0B]">Store</span>
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-300 mt-0.5 truncate">
+                    Smart Shopping. Trusted Services.
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    Powered by Aryan Agency • <b className="text-amber-400 uppercase">{currentRole}</b>
+                  </p>
                 </div>
-                <p className="text-[10px] text-slate-300 mt-0.5">
-                  Smart Shopping. Trusted Services.
-                </p>
-                <p className="text-[10px] text-slate-400">
-                  Powered by Aryan Agency • <b className="text-amber-400 uppercase">{currentRole}</b>
-                </p>
               </div>
               <button
                 type="button"

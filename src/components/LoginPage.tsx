@@ -408,8 +408,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="relative z-10">
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center space-x-3">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 via-indigo-600 to-blue-700 flex items-center justify-center shadow-lg shadow-blue-500/30 p-2 border border-white/20">
-                  <AryanAgencyLogo variant="icon" size="sm" />
+                <div className="rounded-2xl overflow-hidden shadow-lg shadow-blue-950/40 ring-2 ring-amber-400/40 shrink-0">
+                  <AryanAgencyLogo variant="icon" size="lg" />
                 </div>
                 <div>
                   <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-baseline">
@@ -516,8 +516,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             
             {/* Header Brand Badge on Mobile */}
             <div className="flex flex-col items-center text-center mb-4 lg:hidden">
-              <div className="w-10 h-10 mb-1">
-                <AryanAgencyLogo variant="icon" size="sm" />
+              <div className="mb-2 rounded-2xl overflow-hidden shadow-md ring-1 ring-slate-200">
+                <AryanAgencyLogo variant="icon" size="xl" />
               </div>
               <h2 className="text-xl font-black text-slate-900 tracking-tight">
                 Apna <span className="text-amber-500 font-extrabold">Store</span>

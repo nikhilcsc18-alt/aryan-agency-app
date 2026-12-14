@@ -27,7 +27,10 @@ import {
   Coupon,
   CouponRedemption,
   UpiDiscountConfig,
-  CouponValidationResult
+  CouponValidationResult,
+  PurchaseBill,
+  SalesReturn,
+  InvoicePrintSettings
 } from '../types';
 import { supabaseService, isSupabaseConfigured, supabaseUrl } from './supabase';
 import { applyCreditControlsToRetailers, setRetailerCreditControl } from './retailerCredit';
@@ -205,6 +208,7 @@ async function safeMutationFetch<T>(url: string, options: RequestInit = {}, fall
           headers: {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
+            ...(options.headers ? (options.headers as Record<string, string>) : {}),
             ...(activeToken ? { 'Authorization': `Bearer ${activeToken}` } : {}),
             ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
             ...(activeUserRole ? { 'X-User-Role': activeUserRole } : {}),
@@ -258,6 +262,7 @@ export const api = {
   // Initial Full FMCG Data Sync
   async getInitialData(): Promise<{
     products: Product[];
+    productsLoaded: boolean;
     orders: Order[];
     retailers: Retailer[];
     salesmen: Salesman[];
@@ -287,7 +292,8 @@ export const api = {
         this.getAnalytics()
       ]);
 
-      const products = productsRes.status === 'fulfilled' ? productsRes.value : [];
+      const productsLoaded = productsRes.status === 'fulfilled';
+      const products = productsLoaded ? productsRes.value : [];
       const orders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
       const retailers = retailersRes.status === 'fulfilled' ? retailersRes.value : [];
       const salesmen = salesmenRes.status === 'fulfilled' ? salesmenRes.value : [];
@@ -298,6 +304,7 @@ export const api = {
 
       return {
         products: Array.isArray(products) ? products : [],
+        productsLoaded,
         orders: Array.isArray(orders) ? orders : [],
         retailers: Array.isArray(retailers) ? retailers : [],
         salesmen: Array.isArray(salesmen) ? salesmen : [],
@@ -310,6 +317,7 @@ export const api = {
       console.warn('[getInitialData fallback caught]:', err);
       return {
         products: [],
+        productsLoaded: false,
         orders: [],
         retailers: [],
         salesmen: [],
@@ -604,19 +612,28 @@ export const api = {
     ];
   },
 
-  // Products
+  // Products — Single Source of Truth (Supabase directly, or via backend /api/products Supabase proxy)
   async getProducts(): Promise<Product[]> {
-    let list: Product[] = [];
+    let list: Product[] | null = null;
     if (isSupabaseConfigured) {
       try {
         const products = await supabaseService.getProducts();
-        if (products && products.length > 0) list = products;
+        // When Supabase succeeds (even if 0 products), treat it as authoritative —
+        // never fall back to a stale/different dataset.
+        if (Array.isArray(products)) {
+          list = products;
+        }
       } catch (e) {
-        console.warn('Supabase getProducts fallback to local API:', e);
+        console.warn('Supabase getProducts failed, trying backend API proxy:', e);
       }
     }
-    if (!list || list.length === 0) {
-      list = await safeJsonFetch<Product[]>('/api/products', {}, []);
+    if (list === null) {
+      const apiList = await safeJsonFetch<Product[] | null>('/api/products', {}, null);
+      if (Array.isArray(apiList)) {
+        list = apiList;
+      } else {
+        throw new Error('Could not load products from server or database.');
+      }
     }
     return (list || []).map((p: any) => {
       let packingOptions = p.packingOptions || p.packing_options;
@@ -637,7 +654,7 @@ export const api = {
   },
 
   async saveProduct(product: Partial<Product>): Promise<Product> {
-    const normalizedSku = product.sku || (product as any).product_sku || (product as any).productSku || '';
+    const normalizedSku = (product.sku || (product as any).product_sku || (product as any).productSku || '').trim();
     const productId = product.id || `prd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const payload = {
       ...product,
@@ -653,35 +670,49 @@ export const api = {
     }
 
     let savedResult: Product | null = null;
+    let supabaseSynced = false;
+    let supabaseError: any = null;
 
     if (isSupabaseConfigured) {
       try {
         savedResult = await supabaseService.saveProduct(payload);
+        if (savedResult) {
+          supabaseSynced = true;
+        }
       } catch (e: any) {
         console.error('Supabase saveProduct error:', e);
-        // If it was an explicit database constraint or validation error, propagate it to UI
-        throw e;
+        const msg = String(e?.message || '');
+        // Explicit validation / duplicate SKU errors must be reported immediately
+        if (msg.includes('already exists') || msg.includes('unique constraint') || e?.code === '23505') {
+          throw e;
+        }
+        // Otherwise remember the error and let server API attempt persistence via backend Supabase client
+        supabaseError = e;
       }
     }
 
-    // Keep local backend API synchronized with the new/updated product
+    // Persist or mirror via backend API
     try {
       const isEdit = !!product.id;
       const url = isEdit ? `/api/products/${product.id}` : '/api/products';
       const method = isEdit ? 'PUT' : 'POST';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (supabaseSynced) {
+        headers['X-Supabase-Already-Synced'] = 'true';
+      }
+
       let localResult: Product | null = null;
       try {
         localResult = await safeMutationFetch<Product>(url, {
           method,
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(savedResult || payload)
         });
       } catch (putErr: any) {
         if (isEdit && (putErr?.message?.includes('404') || putErr?.message?.toLowerCase().includes('not found'))) {
-          // Fallback to POST if server PUT couldn't find the product
           localResult = await safeMutationFetch<Product>('/api/products', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify(savedResult || payload)
           });
         } else {
@@ -691,26 +722,113 @@ export const api = {
       if (!savedResult && localResult) {
         savedResult = localResult;
       }
-    } catch (localErr) {
-      console.warn('Local API sync fallback:', localErr);
+    } catch (localErr: any) {
+      // If Supabase already persisted the product, local cache sync warning is non-fatal.
+      // If NEITHER Supabase nor backend API succeeded, NEVER pretend it saved — throw the error!
+      if (!savedResult) {
+        throw new Error(localErr?.message || supabaseError?.message || 'Failed to save product to database. Please check your connection and try again.');
+      }
+      console.warn('Backend cache sync warning (product saved in Supabase):', localErr);
     }
 
-    const finalProduct = savedResult || (payload as Product);
+    if (!savedResult) {
+      throw new Error(supabaseError?.message || 'Failed to save product to database.');
+    }
+
     return {
-      ...finalProduct,
-      sku: finalProduct.sku || (finalProduct as any).product_sku || normalizedSku
+      ...savedResult,
+      sku: savedResult.sku || (savedResult as any).product_sku || normalizedSku
     };
   },
 
   async deleteProduct(id: string): Promise<{ success: boolean }> {
+    let supabaseDeleted = false;
+    let supabaseError: any = null;
+
     if (isSupabaseConfigured) {
       try {
         await supabaseService.deleteProduct(id);
+        supabaseDeleted = true;
       } catch (e) {
-        console.warn('Supabase deleteProduct fallback:', e);
+        console.warn('Supabase deleteProduct failed, trying backend API:', e);
+        supabaseError = e;
       }
     }
-    return safeMutationFetch<{ success: boolean }>(`/api/products/${id}`, { method: 'DELETE' }, { success: true });
+
+    try {
+      const headers: Record<string, string> = {};
+      if (supabaseDeleted) {
+        headers['X-Supabase-Already-Synced'] = 'true';
+      }
+      return await safeMutationFetch<{ success: boolean }>(`/api/products/${id}`, {
+        method: 'DELETE',
+        headers
+      });
+    } catch (apiErr: any) {
+      if (supabaseDeleted) {
+        return { success: true };
+      }
+      throw new Error(apiErr?.message || supabaseError?.message || 'Failed to delete product from database.');
+    }
+  },
+
+  async scanRecoverableProducts(): Promise<{
+    supabaseConfigured: boolean;
+    supabaseReachable: boolean;
+    supabaseError?: string;
+    cloudProducts: Product[];
+    recoverableProducts: (Partial<Product> & { _recoverySource: string })[];
+    localPackingHintIds: string[];
+  }> {
+    const supaScan = await supabaseService.scanRecoverableProducts();
+    let serverRecoverable: (Partial<Product> & { _recoverySource: string })[] = [];
+
+    try {
+      const serverRes = await safeJsonFetch<{ recoverableProducts?: any[] } | null>('/api/products/recovery-scan', {}, null);
+      if (serverRes && Array.isArray(serverRes.recoverableProducts)) {
+        serverRecoverable = serverRes.recoverableProducts;
+      }
+    } catch {}
+
+    // Also inspect browser localStorage for aryan_packing_* keys as hints of previously added products
+    const localPackingHintIds: string[] = [];
+    if (typeof window !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('aryan_packing_')) {
+            localPackingHintIds.push(k.replace('aryan_packing_', ''));
+          }
+        }
+      } catch {}
+    }
+
+    // Deduplicate combined recoverable items
+    const seen = new Set<string>();
+    const combined: (Partial<Product> & { _recoverySource: string })[] = [];
+    for (const item of [...supaScan.historyRecovered, ...serverRecoverable]) {
+      const key = item.id || (item.sku || '').toUpperCase() || (item.name || '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      combined.push(item);
+    }
+
+    return {
+      supabaseConfigured: supaScan.configured,
+      supabaseReachable: supaScan.reachable,
+      supabaseError: supaScan.errorMessage,
+      cloudProducts: supaScan.cloudProducts,
+      recoverableProducts: combined,
+      localPackingHintIds
+    };
+  },
+
+  async syncProductsToServerCache(products: Product[]): Promise<{ success: boolean; syncedCount: number }> {
+    return safeMutationFetch<{ success: boolean; syncedCount: number }>('/api/products/sync-cache', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ products })
+    });
   },
 
   async lookupProductByBarcode(barcode: string): Promise<{
@@ -1984,6 +2102,78 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+  },
+
+  // Billing Console (myBillBook-style): Sales Invoices, Purchase Bills, Sales Returns
+  async getBillingSummary(): Promise<{ purchaseBills: PurchaseBill[]; salesReturns: SalesReturn[] }> {
+    return safeJsonFetch<{ purchaseBills: PurchaseBill[]; salesReturns: SalesReturn[] }>(
+      '/api/billing/summary',
+      {},
+      { purchaseBills: [], salesReturns: [] }
+    );
+  },
+
+  async createBillingSalesInvoice(payload: any): Promise<{ order: Order; payment: PaymentRecord | null }> {
+    return safeMutationFetch<{ order: Order; payment: PaymentRecord | null }>('/api/billing/sales-invoice', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getPurchaseBills(): Promise<PurchaseBill[]> {
+    return safeJsonFetch<PurchaseBill[]>('/api/billing/purchases', {}, []);
+  },
+
+  async createPurchaseBill(payload: any): Promise<PurchaseBill> {
+    return safeMutationFetch<PurchaseBill>('/api/billing/purchases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async deletePurchaseBill(id: string): Promise<{ success: boolean }> {
+    return safeMutationFetch<{ success: boolean }>(`/api/billing/purchases/${id}`, {
+      method: 'DELETE'
+    });
+  },
+
+  async getSalesReturns(): Promise<SalesReturn[]> {
+    return safeJsonFetch<SalesReturn[]>('/api/billing/returns', {}, []);
+  },
+
+  async createSalesReturn(payload: any): Promise<SalesReturn> {
+    return safeMutationFetch<SalesReturn>('/api/billing/returns', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async deleteSalesReturn(id: string): Promise<{ success: boolean }> {
+    return safeMutationFetch<{ success: boolean }>(`/api/billing/returns/${id}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // Invoice Print Studio Settings
+  async getInvoicePrintSettings(): Promise<InvoicePrintSettings | null> {
+    const res = await safeJsonFetch<{ settings: InvoicePrintSettings | null }>(
+      '/api/settings/invoice-print',
+      {},
+      { settings: null }
+    );
+    return res?.settings || null;
+  },
+
+  async saveInvoicePrintSettings(settings: InvoicePrintSettings): Promise<InvoicePrintSettings> {
+    const res = await safeMutationFetch<{ settings: InvoicePrintSettings }>('/api/settings/invoice-print', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings)
+    });
+    return res?.settings || settings;
   }
 };
 

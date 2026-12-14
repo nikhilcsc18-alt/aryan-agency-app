@@ -1,292 +1,309 @@
-import React from 'react';
-import { 
-  X, 
-  Printer, 
-  Download, 
-  CheckCircle2, 
-  Building2, 
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Printer,
   FileText,
-  ShieldCheck,
-  QrCode
+  SlidersHorizontal,
+  Download,
+  Copy,
+  AlertCircle,
+  CheckCircle2
 } from 'lucide-react';
-import { Order } from '../types';
-import { formatINR, formatINRDecimals } from '../lib/api';
+import { InvoicePageSize, InvoicePrintSettings, InvoiceTemplateId, Order } from '../types';
 import { useDistributorSettings } from '../lib/settings';
-import { ARYAN_AGENCY_PROFILE } from '../lib/businessProfile';
+import {
+  INVOICE_TEMPLATE_OPTIONS,
+  getPaperDimensionsMm,
+  getPresetForPageSize,
+  triggerInvoicePrint,
+  useInvoicePrintSettings
+} from '../lib/invoicePrintSettings';
+import {
+  buildThermalPlainTextReceipt,
+  downloadInvoicePdf
+} from '../lib/invoicePdfGenerator';
+import {
+  InvoicePrintPortal,
+  PrintableInvoiceDocument
+} from './PrintableInvoiceDocument';
 
 interface InvoiceModalProps {
   order: Order | null;
   onClose: () => void;
+  onOpenPrintStudio?: () => void;
 }
 
-export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) => {
-  const { settings } = useDistributorSettings();
+export const InvoiceModal: React.FC<InvoiceModalProps> = ({
+  order,
+  onClose,
+  onOpenPrintStudio
+}) => {
+  const { settings: distributorSettings } = useDistributorSettings();
+  const { settings: savedPrintSettings } = useInvoicePrintSettings();
+  const [localSettings, setLocalSettings] = useState<InvoicePrintSettings>(savedPrintSettings);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [printNotice, setPrintNotice] = useState<{ type: 'info' | 'success'; text: string } | null>(null);
+
+  useEffect(() => {
+    setLocalSettings(savedPrintSettings);
+    setPrintNotice(null);
+  }, [savedPrintSettings, order?.id]);
+
   if (!order) return null;
 
-  const totalCases = order.items.reduce((s, i) => s + i.cases, 0);
-  const totalLoose = order.items.reduce((s, i) => s + i.loosePcs, 0);
+  const paperDims = getPaperDimensionsMm(localSettings);
+  const isThermal = localSettings.template === 'thermal_receipt' || paperDims.isRoll;
 
-  const handlePrint = () => {
-    window.print();
+  const handleQuickPage = (pageSize: InvoicePageSize) => {
+    setPrintNotice(null);
+    setLocalSettings(prev => ({
+      ...prev,
+      ...getPresetForPageSize(pageSize)
+    }));
+  };
+
+  const handleQuickTemplate = (template: InvoiceTemplateId) => {
+    setPrintNotice(null);
+    setLocalSettings(prev => {
+      if (template === 'thermal_receipt' && !prev.pageSize.startsWith('Thermal')) {
+        return { ...prev, template, ...getPresetForPageSize('Thermal80mm') };
+      }
+      if (template !== 'thermal_receipt' && prev.pageSize.startsWith('Thermal')) {
+        return { ...prev, template, ...getPresetForPageSize('A4') };
+      }
+      return { ...prev, template };
+    });
+  };
+
+  const handleDownloadPdf = async () => {
+    setDownloadingPdf(true);
+    try {
+      const fileName = await downloadInvoicePdf(order, localSettings, distributorSettings);
+      setPrintNotice({
+        type: 'success',
+        text: `Print-ready PDF (${fileName}) downloaded! Is PDF ko khol kar apna Laser, Inkjet ya Thermal printer select karke seedha print karein.`
+      });
+    } catch {
+      setPrintNotice({
+        type: 'info',
+        text: 'PDF generate karne me error aaya — dobara try karein.'
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    setPrintNotice(null);
+    const result = triggerInvoicePrint(localSettings);
+    if (!result.openedDialog) {
+      // Embedded preview iframe or mobile WebView blocked native OS print dialog ->
+      // automatically generate & download exact-mm PDF so user is never stuck!
+      setDownloadingPdf(true);
+      try {
+        const fileName = await downloadInvoicePdf(order, localSettings, distributorSettings);
+        setPrintNotice({
+          type: 'info',
+          text: `Is preview window / mobile app ne browser print popup block kiya, isliye exact ${paperDims.label} PDF (${fileName}) automatically download ho gaya hai. PDF khol kar apna printer (Laser / Thermal) select karein, ya Chrome me live app khol kar direct print karein.`
+        });
+      } finally {
+        setDownloadingPdf(false);
+      }
+    }
+  };
+
+  const handleCopyThermalText = () => {
+    const txt = buildThermalPlainTextReceipt(order, localSettings, distributorSettings);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(txt).then(
+        () =>
+          setPrintNotice({
+            type: 'success',
+            text: `Thermal slip (${localSettings.pageSize === 'Thermal58mm' ? '58mm' : '80mm'}) copy ho gaya — RawBT / Thermer Bluetooth printer app me paste karke print karein.`
+          }),
+        () =>
+          setPrintNotice({
+            type: 'info',
+            text: 'Clipboard blocked — kripya Download PDF button use karein.'
+          })
+      );
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-lg shadow-2xl border border-slate-300 max-w-4xl w-full max-h-[96vh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
-        
-        {/* Top Actions Bar (Hidden in Print) */}
-        <div className="p-3.5 bg-[#1e293b] text-white flex items-center justify-between print:hidden rounded-t-lg">
-          <div className="flex items-center space-x-2">
-            <FileText className="w-4 h-4 text-amber-400" />
-            <span className="font-bold text-xs tracking-wide">GST Tax Invoice Preview • {order.invoiceNumber || order.orderNumber}</span>
+    <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:hidden">
+      {/* Off-screen Print Portal so direct printing outputs ONLY the clean formatted invoice */}
+      <InvoicePrintPortal
+        order={order}
+        settings={localSettings}
+        distributorSettings={distributorSettings}
+      />
+
+      <div className="bg-white rounded-lg shadow-2xl border border-slate-300 max-w-5xl w-full max-h-[96vh] flex flex-col">
+        {/* Top Action & Quick Printer Switcher Bar */}
+        <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 rounded-t-lg">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-bold text-xs tracking-wide truncate">
+              Invoice Print · {order.invoiceNumber || order.orderNumber}
+            </span>
           </div>
-          <div className="flex items-center space-x-2">
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Paper Selector */}
+            <div className="inline-flex bg-slate-800 rounded border border-slate-700 overflow-hidden text-[11px]">
+              {([
+                { id: 'A4', label: 'A4' },
+                { id: 'A5', label: 'A5' },
+                { id: 'Thermal80mm', label: '80mm' },
+                { id: 'Thermal58mm', label: '58mm' }
+              ] as { id: InvoicePageSize; label: string }[]).map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleQuickPage(p.id)}
+                  className={`px-2 py-1 font-mono font-semibold whitespace-nowrap cursor-pointer ${
+                    localSettings.pageSize === p.id
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Quick Template Format Dropdown */}
+            <select
+              value={localSettings.template}
+              onChange={e => handleQuickTemplate(e.target.value as InvoiceTemplateId)}
+              className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-[11px] font-medium text-white"
+            >
+              {INVOICE_TEMPLATE_OPTIONS.map(t => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+
+            {/* Quick Copies Selector */}
+            <select
+              value={localSettings.copies}
+              onChange={e => setLocalSettings(prev => ({ ...prev, copies: Number(e.target.value) as 1 | 2 | 3 }))}
+              className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-[11px] font-mono text-white"
+              title="Copies"
+            >
+              <option value={1}>1 Copy</option>
+              <option value={2}>2 Copies</option>
+              <option value={3}>3 Copies</option>
+            </select>
+
+            {onOpenPrintStudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPrintStudio();
+                }}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold rounded text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                title="Customize Page Size, Margins & Design Defaults"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Margins</span>
+              </button>
+            )}
+
+            {isThermal && (
+              <button
+                type="button"
+                onClick={handleCopyThermalText}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-semibold rounded text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                title="Copy plain thermal slip for RawBT / Bluetooth Thermal App"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Thermal Text</span>
+              </button>
+            )}
+
             <button
+              type="button"
+              disabled={downloadingPdf}
+              onClick={handleDownloadPdf}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold rounded text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{downloadingPdf ? 'Generating...' : 'Download PDF'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handlePrint}
-              className="px-3.5 py-1.5 bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-semibold rounded-lg text-xs flex items-center space-x-1 cursor-pointer transition-colors shadow-xs"
+              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Tax Invoice</span>
+              <span>Print Bill</span>
             </button>
+
             <button
+              type="button"
               onClick={onClose}
               className="p-1 text-slate-300 hover:text-white cursor-pointer"
+              title="Close"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* Printable Invoice Paper Area */}
-        <div className="p-6 sm:p-8 overflow-y-auto flex-1 text-slate-900 bg-white font-sans text-xs" id="printable-invoice">
-          
-          {/* Header Title */}
-          <div className="text-center pb-3 border-b-2 border-slate-800">
-            <h1 className="text-2xl font-black tracking-tight text-[#1e293b] mt-0.5">APNA STORE</h1>
-            <p className="text-[11px] text-slate-700 font-medium">Powered by Aryan Agency • FMCG Distribution</p>
-            <p className="text-[11px] text-slate-600">
-              {ARYAN_AGENCY_PROFILE.fullAddress}
-            </p>
-            <div className="flex justify-center items-center flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-700 mt-1">
-              <span><b>GSTIN:</b> {ARYAN_AGENCY_PROFILE.gstin}</span>
-              <span>•</span>
-              <span><b>PAN:</b> {ARYAN_AGENCY_PROFILE.panNumber}</span>
-              <span>•</span>
-              <span><b>Phone:</b> {ARYAN_AGENCY_PROFILE.supportPhoneFormatted}</span>
-              <span>•</span>
-              <span><b>Email:</b> {ARYAN_AGENCY_PROFILE.email}</span>
+        {/* Helpful Inline Print Status / Fallback Banner */}
+        {printNotice && (
+          <div
+            className={`px-4 py-2.5 border-b text-xs flex items-start justify-between gap-3 ${
+              printNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {printNotice.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              )}
+              <span className="font-medium leading-snug">{printNotice.text}</span>
             </div>
+            <button
+              type="button"
+              onClick={() => setPrintNotice(null)}
+              className="text-slate-500 hover:text-slate-800 shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
+        )}
 
-          {/* Invoice Meta and Billed To Section */}
-          <div className="grid grid-cols-2 gap-4 py-4 border-b border-slate-300 text-xs">
-            
-            {/* Buyer Details */}
-            <div className="space-y-1">
-              <span className="text-[10px] uppercase font-bold text-slate-500 block">Billed To (Buyer / Consignee):</span>
-              <div className="text-sm font-bold text-slate-900">{order.retailerName}</div>
-              <div className="text-slate-600">{order.retailerAddress}</div>
-              <div className="text-slate-600"><b>Phone:</b> {order.retailerPhone}</div>
-              <div className="font-mono text-slate-700"><b>Beat Route:</b> {order.beatName}</div>
-              <div className="font-mono text-slate-700"><b>State Code:</b> 09 (Uttar Pradesh)</div>
-            </div>
-
-            {/* Invoice Details */}
-            <div className="space-y-1 text-right font-mono">
-              <div>
-                <span className="text-slate-500 font-sans text-[11px]">Invoice Number: </span>
-                <span className="font-bold text-slate-900 text-sm">{order.invoiceNumber || order.orderNumber}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-sans text-[11px]">Invoice Date: </span>
-                <span className="font-bold text-slate-900">
-                  {new Date(order.orderDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-sans text-[11px]">Order Reference: </span>
-                <span className="text-slate-800">{order.orderNumber}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-sans text-[11px]">Booked By (DSR): </span>
-                <span className="font-sans font-semibold text-slate-800">{order.salesmanName || 'Direct Booking'}</span>
-              </div>
-              {order.deliveryRunSheetNumber && (
-                <div>
-                  <span className="text-slate-500 font-sans text-[11px]">Trip Sheet: </span>
-                  <span className="text-slate-800">{order.deliveryRunSheetNumber} ({order.vehicleNumber})</span>
-                </div>
-              )}
-            </div>
-
-          </div>
-
-          {/* Itemized Table */}
-          <div className="mt-4 border border-slate-300 rounded-lg overflow-hidden">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#f1f5f9] text-slate-700 uppercase text-[10px] font-bold border-b border-slate-300">
-                <tr>
-                  <th className="p-2 w-8 text-center">#</th>
-                  <th className="p-2">Description of Goods</th>
-                  <th className="p-2">HSN</th>
-                  <th className="p-2 text-center">Cases</th>
-                  <th className="p-2 text-center">Total Pcs</th>
-                  <th className="p-2 text-right">Wholesale Rate</th>
-                  <th className="p-2 text-right">Scheme Disc.</th>
-                  <th className="p-2 text-right">Taxable (₹)</th>
-                  <th className="p-2 text-center">GST</th>
-                  <th className="p-2 text-right">Total (₹)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {order.items.map((item, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50">
-                    <td className="p-2 text-center font-mono text-slate-400">{idx + 1}</td>
-                    <td className="p-2">
-                      <div className="font-bold text-slate-900">{item.productName}</div>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        SKU: {item.sku} {item.batchNumber ? `• Batch: ${item.batchNumber}` : ''}
-                      </div>
-                    </td>
-                    <td className="p-2 font-mono text-slate-600">{item.hsnCode}</td>
-                    <td className="p-2 text-center font-mono font-semibold">
-                      {item.cases}
-                      {item.loosePcs > 0 && <span className="text-[10px] block font-normal">+{item.loosePcs} pcs</span>}
-                    </td>
-                    <td className="p-2 text-center font-mono">
-                      {item.totalPieces}
-                    </td>
-                    <td className="p-2 text-right font-mono text-slate-700">
-                      {formatINR(item.unitPricePiece)}
-                    </td>
-                    <td className="p-2 text-right font-mono text-[#2563eb]">
-                      {item.discountAmount > 0 ? `-${formatINR(item.discountAmount)}` : '-'}
-                    </td>
-                    <td className="p-2 text-right font-mono text-slate-800 font-medium">
-                      {formatINRDecimals(item.taxableAmount)}
-                    </td>
-                    <td className="p-2 text-center font-mono text-slate-600">
-                      {item.gstRate}%
-                    </td>
-                    <td className="p-2 text-right font-mono font-bold text-slate-900">
-                      {formatINRDecimals(item.netTotal)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Totals & Tax Summary Breakdown */}
-          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-300 pt-4">
-            
-            {/* Left Box: Terms & Bank UPI QR */}
-            <div className="space-y-3 text-[11px] text-slate-600">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
-                <span className="font-bold text-slate-800 block text-xs">Bank Transfer & UPI QR:</span>
-                <div><b>A/C Name:</b> {settings.upiPayeeName || 'ARYAN AGENCY'}</div>
-                <div><b>Bank:</b> HDFC Bank, Utraula Branch</div>
-                <div><b>A/C No:</b> 50200012345678 (Current) • <b>IFSC:</b> HDFC0001234</div>
-                <div><b>UPI ID:</b> {settings.upiVpa || 'aryanagency@upi'}</div>
-              </div>
-
-              <div className="text-[10px] text-slate-500 leading-tight space-y-0.5">
-                <p>1. Goods once sold will not be accepted back except for verified factory leakage/damage.</p>
-                <p>2. Payment due strictly within agreed credit terms (14 days). Interest @18% p.a. on overdue bills.</p>
-                <p>3. Subject to Balrampur Jurisdiction only.</p>
-              </div>
-            </div>
-
-            {/* Right Box: Grand Totals */}
-            <div className="space-y-1.5 font-mono text-xs text-right bg-slate-50 p-3 rounded-lg border border-slate-200">
-              <div className="flex justify-between text-slate-600">
-                <span className="font-sans">Total Packages / Cases:</span>
-                <span>{totalCases} Cases {totalLoose > 0 ? `+ ${totalLoose} pcs` : ''}</span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span className="font-sans">Subtotal (Gross Value):</span>
-                <span>{formatINRDecimals(order.subtotal)}</span>
-              </div>
-              {order.totalDiscount > 0 && (
-                <div className="flex justify-between text-[#2563eb] font-semibold">
-                  <span className="font-sans">Total Schemes & Discounts:</span>
-                  <span>-{formatINRDecimals(order.totalDiscount)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-slate-600">
-                <span className="font-sans">Taxable Value:</span>
-                <span>{formatINRDecimals(order.totalTaxable)}</span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span className="font-sans">CGST + SGST (Central & State):</span>
-                <span>{formatINRDecimals(order.totalTax)}</span>
-              </div>
-              {order.deliveryCharge !== undefined && (
-                <div className="flex justify-between text-slate-700">
-                  <span className="font-sans">Delivery Charges:</span>
-                  <span className="font-bold">{order.deliveryCharge > 0 ? formatINR(order.deliveryCharge) : 'FREE'}</span>
-                </div>
-              )}
-              {order.mdrCharge !== undefined && order.mdrCharge > 0 && (
-                <div className="flex justify-between text-slate-700">
-                  <span className="font-sans">Govt MDR Charges:</span>
-                  <span className="font-bold">{formatINR(order.mdrCharge)}</span>
-                </div>
-              )}
-              {order.couponDiscount !== undefined && order.couponDiscount > 0 && (
-                <div className="flex justify-between text-amber-700 font-semibold bg-amber-50/70 -mx-1 px-1 py-0.5 rounded">
-                  <span className="font-sans">Coupon Discount ({order.couponCode}):</span>
-                  <span>-{formatINRDecimals(order.couponDiscount)}</span>
-                </div>
-              )}
-              {order.upiDiscountAmount !== undefined && order.upiDiscountAmount > 0 && (
-                <div className="flex justify-between text-emerald-700 font-semibold bg-emerald-50 -mx-1 px-1 py-0.5 rounded border border-emerald-200">
-                  <span className="font-sans">UPI Payment Discount ({order.upiDiscountPercentage || 0.5}%):</span>
-                  <span>-{formatINRDecimals(order.upiDiscountAmount)}</span>
-                </div>
-              )}
-
-              <div className="border-t border-slate-400 pt-2 flex justify-between items-baseline font-bold text-slate-900">
-                <span className="font-sans text-sm">Invoice Grand Total:</span>
-                <span className="text-base text-[#1e293b]">{formatINR(order.finalPayableAmount || order.grandTotal)}</span>
-              </div>
-
-              <div className="flex justify-between text-emerald-700 text-[11px] font-semibold pt-1 border-t border-slate-200">
-                <span className="font-sans">Amount Paid:</span>
-                <span>{formatINR(order.amountPaid)}</span>
-              </div>
-
-              <div className="flex justify-between text-rose-700 text-[11px] font-bold">
-                <span className="font-sans">Balance Payable:</span>
-                <span>{formatINR(Math.max(0, order.grandTotal - order.amountPaid))}</span>
-              </div>
-            </div>
-
-          </div>
-
-          {/* Signature Footer */}
-          <div className="mt-8 pt-6 border-t border-slate-300 grid grid-cols-2 gap-8 text-center text-xs">
-            <div>
-              <div className="h-12 flex items-end justify-center font-serif italic text-slate-400">
-                Receiver's Stamp & Signature
-              </div>
-              <div className="border-t border-slate-400 pt-1 font-semibold text-slate-700">
-                For {order.retailerName}
-              </div>
-            </div>
-
-            <div>
-              <div className="h-12 flex items-end justify-center font-bold text-[#1e293b]">
-                Aryan Agency Authorized Signatory
-              </div>
-              <div className="border-t border-slate-400 pt-1 font-semibold text-slate-700">
-                For ARYAN AGENCY
-              </div>
-            </div>
-          </div>
-
+        {/* Sub-strip showing active paper & margin specs */}
+        <div className="px-4 py-1.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-mono">
+          <span>
+            Paper: <b>{paperDims.label}</b> ({paperDims.widthMm}×{paperDims.isRoll ? 'Auto' : paperDims.heightMm}mm) ·
+            Margins (T/R/B/L): {localSettings.marginTopMm}/{localSettings.marginRightMm}/{localSettings.marginBottomMm}/{localSettings.marginLeftMm}mm ·
+            Scale: {localSettings.fontScale}%
+          </span>
+          <span className="font-sans text-slate-500">
+            Print dialog me &ldquo;Margins: None&rdquo; aur &ldquo;Scale: 100%&rdquo; rakhein. Mobile / Thermal ke liye Download PDF use karein.
+          </span>
         </div>
 
+        {/* Live Paper Preview Stage */}
+        <div className="p-4 sm:p-6 bg-slate-200/80 overflow-auto flex-1 flex justify-center">
+          <div className="origin-top">
+            <PrintableInvoiceDocument
+              order={order}
+              settings={localSettings}
+              distributorSettings={distributorSettings}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

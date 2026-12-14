@@ -28,6 +28,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { triggerManualUpdateCheck } from './AppUpdateChecker';
+import { ApnaStoreVectorIcon } from './AryanAgencyLogo';
 
 interface AppDownloadModalProps {
   isOpen: boolean;
@@ -161,8 +162,8 @@ export const AppDownloadModal: React.FC<AppDownloadModalProps> = ({
 
           <div className="relative flex items-start justify-between">
             <div className="flex items-center space-x-3">
-              <div className="w-11 h-11 rounded-xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-inner">
-                <Smartphone className="w-6 h-6 text-emerald-400" />
+              <div className="rounded-xl overflow-hidden shadow-md ring-2 ring-amber-400/40 shrink-0">
+                <ApnaStoreVectorIcon size={46} className="rounded-none" />
               </div>
               <div>
                 <div className="flex items-center space-x-2">

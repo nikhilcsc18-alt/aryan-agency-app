@@ -33,6 +33,8 @@ import { ReportsView } from './components/ReportsView';
 import { CatalogueView } from './components/CatalogueView';
 import { StaffManagementView } from './components/StaffManagementView';
 import { CouponManagementView } from './components/CouponManagementView';
+import { BillingConsoleView } from './components/BillingConsoleView';
+import { InvoicePrintStudioView } from './components/InvoicePrintStudioView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { 
   buildLiveNotifications, 
@@ -150,11 +152,13 @@ function MainApp() {
     try {
       setLoading(true);
       const data = await api.getInitialData();
-      const normalizedProducts = (data.products || []).map((p: any) => ({
-        ...p,
-        sku: p.sku || p.product_sku || p.productSku || ''
-      }));
-      setProducts(normalizedProducts);
+      if (data.productsLoaded !== false) {
+        const normalizedProducts = (data.products || []).map((p: any) => ({
+          ...p,
+          sku: p.sku || p.product_sku || p.productSku || ''
+        }));
+        setProducts(normalizedProducts);
+      }
       setOrders(data.orders || []);
       setRetailers(data.retailers || []);
       setSalesmen(data.salesmen || []);
@@ -584,17 +588,30 @@ function MainApp() {
   };
 
   const handleSaveBatchProducts = async (productsToSave: Partial<Product>[]) => {
+    let savedCount = 0;
+    const failedItems: string[] = [];
     try {
-      let savedCount = 0;
       for (const p of productsToSave) {
-        await api.saveProduct(p);
-        savedCount++;
+        try {
+          await api.saveProduct(p);
+          savedCount++;
+        } catch (itemErr: any) {
+          failedItems.push(`${p.name || p.sku || 'Product'}: ${itemErr?.message || 'Save failed'}`);
+        }
       }
-      showToast(`Successfully added ${savedCount} products in bulk!`, 'success');
-      await loadData();
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to save batch products', 'error');
-      throw err;
+      if (failedItems.length === 0) {
+        showToast(`Successfully added ${savedCount} products in bulk!`, 'success');
+      } else if (savedCount > 0) {
+        showToast(`Saved ${savedCount} products, ${failedItems.length} failed: ${failedItems[0]}`, 'error');
+        throw new Error(`Saved ${savedCount} products, but ${failedItems.length} failed: ${failedItems[0]}`);
+      } else {
+        showToast(failedItems[0] || 'Failed to save batch products', 'error');
+        throw new Error(failedItems[0] || 'Failed to save batch products');
+      }
+    } finally {
+      if (savedCount > 0) {
+        await loadData();
+      }
     }
   };
 
@@ -1091,6 +1108,49 @@ function MainApp() {
           </ProtectedRoute>
         )}
 
+        {/* Billing Book & Khata Console (myBillBook-style) - Protected (Admin & Accounts) */}
+        {activeTab === 'billing' && (
+          <ProtectedRoute
+            pageName="Billing Book & Party Khata"
+            allowedRoles={['admin', 'accounts']}
+            onNavigateHome={() => setActiveTab(getRoleHomeTab())}
+          >
+            <ErrorBoundary fallbackTitle="Billing Book & Party Khata">
+              <BillingConsoleView
+                products={products}
+                retailers={retailers}
+                orders={orders}
+                payments={payments}
+                inventoryLogs={inventoryLogs}
+                onRefreshAll={loadData}
+                onOpenInvoice={(order) => setActiveInvoiceOrder(order)}
+                onRecordPayment={handleRecordPayment}
+                onSaveRetailer={handleSaveRetailer}
+                onInwardStock={handleInwardStock}
+                onOutwardStock={handleOutwardStock}
+                onOpenPrintStudio={() => setActiveTab('invoice_print')}
+                onNotify={showToast}
+              />
+            </ErrorBoundary>
+          </ProtectedRoute>
+        )}
+
+        {/* Invoice Print Setup & Designer Studio - Protected (Admin & Accounts) */}
+        {activeTab === 'invoice_print' && (
+          <ProtectedRoute
+            pageName="Invoice Print Setup & Designer"
+            allowedRoles={['admin', 'accounts']}
+            onNavigateHome={() => setActiveTab(getRoleHomeTab())}
+          >
+            <ErrorBoundary fallbackTitle="Invoice Print Setup & Designer">
+              <InvoicePrintStudioView
+                orders={orders}
+                onNotify={showToast}
+              />
+            </ErrorBoundary>
+          </ProtectedRoute>
+        )}
+
         {/* Orders View - Protected */}
         {activeTab === 'orders' && (
           <ProtectedRoute 
@@ -1143,6 +1203,7 @@ function MainApp() {
               onSaveProduct={handleSaveProduct}
               onSaveBatchProducts={handleSaveBatchProducts}
               onDeleteProduct={handleDeleteProduct}
+              onRefreshProducts={loadData}
               onAddToCart={handleAddToCart}
               onQuickOrder={openNewOrderWithProduct}
               cartItems={cartItems}
@@ -1414,6 +1475,7 @@ function MainApp() {
         <InvoiceModal
           order={activeInvoiceOrder}
           onClose={() => setActiveInvoiceOrder(null)}
+          onOpenPrintStudio={(currentRole === 'admin' || currentRole === 'accounts') ? () => setActiveTab('invoice_print') : undefined}
         />
       )}
 

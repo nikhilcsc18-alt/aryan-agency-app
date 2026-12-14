@@ -46,6 +46,7 @@ import { ProductImage } from './ProductImage';
 import { BrandLogo } from './BrandLogos';
 import { FMCG_PRODUCT_PRESETS, FMCGPresetProduct, compressImageFile } from '../lib/fmcgPresets';
 import { BulkProductAddModal } from './BulkProductAddModal';
+import { ProductRecoveryModal } from './ProductRecoveryModal';
 import { ApnaClubPackSelectorModal } from './ApnaClubPackSelectorModal';
 import { createPackingOption, calculateMarginPercentage, getProductPackingOptions, createPresetPacking } from '../lib/packingUtils';
 
@@ -54,6 +55,7 @@ interface ProductsViewProps {
   onSaveProduct: (product: Partial<Product>) => Promise<void>;
   onSaveBatchProducts?: (products: Partial<Product>[]) => Promise<void>;
   onDeleteProduct?: (id: string) => Promise<void>;
+  onRefreshProducts?: () => Promise<void>;
   onInwardStock?: (productId: string) => void;
   onOpenNewOrderWithProduct?: (productId: string) => void;
   onQuickOrder?: (productId: string) => void;
@@ -80,6 +82,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onSaveProduct,
   onSaveBatchProducts,
   onDeleteProduct,
+  onRefreshProducts,
   onInwardStock,
   onOpenNewOrderWithProduct,
   onQuickOrder,
@@ -98,6 +101,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [isBulkAddOpen, setIsBulkAddOpen] = useState(false);
+  const [isRecoveryModalOpen, setIsRecoveryModalOpen] = useState(false);
   
   // Barcode scanning & net auto-fill states for Add/Edit SKU modal
   const [isAddModalScannerOpen, setIsAddModalScannerOpen] = useState(false);
@@ -476,7 +480,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
 
           {isAdmin && (
-            <div className="flex items-center space-x-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsRecoveryModalOpen(true)}
+                className="px-3 py-2 text-xs font-bold rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 shadow-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 active:scale-95"
+                title="Recover missing products from Supabase cloud, order history or JSON backup"
+              >
+                <RefreshCw className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Recover / Sync</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setIsBulkAddOpen(true)}
@@ -2087,6 +2101,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           onBarcodeDetected={(scannedCode) => {
             handleLookupBarcodeAndAutoFill(scannedCode);
           }}
+        />
+      )}
+
+      {/* Product Recovery & Backup Modal */}
+      {isRecoveryModalOpen && (
+        <ProductRecoveryModal
+          isOpen={isRecoveryModalOpen}
+          onClose={() => setIsRecoveryModalOpen(false)}
+          currentProducts={products}
+          onSaveProduct={onSaveProduct}
+          onRefreshProducts={onRefreshProducts}
         />
       )}
 
