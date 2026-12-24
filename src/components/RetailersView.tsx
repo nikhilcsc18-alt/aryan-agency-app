@@ -36,7 +36,9 @@ import {
   Navigation,
   ExternalLink,
   Globe,
-  Compass
+  Compass,
+  KeyRound,
+  EyeOff
 } from 'lucide-react';
 import { Retailer, Order, Salesman, SalesmanVisit } from '../types';
 import { formatINR, formatINRDecimals, api } from '../lib/api';
@@ -345,6 +347,107 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
   // Ledger Modal
   const [ledgerData, setLedgerData] = useState<{ retailer: Retailer; entries: any[]; finalBalance: number } | null>(null);
   const [isLoadingLedger, setIsLoadingLedger] = useState(false);
+
+  // Admin Retailer Login Credentials & Password Reset State
+  const [credentialsStatus, setCredentialsStatus] = useState<Record<string, {
+    hasLogin: boolean;
+    mappedPhone?: string;
+    mappedUserId?: string;
+    updatedAt?: string;
+    updatedBy?: string;
+  }>>({});
+  const [credentialModalRetailer, setCredentialModalRetailer] = useState<Retailer | null>(null);
+  const [credPhone, setCredPhone] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [credConfirmPassword, setCredConfirmPassword] = useState('');
+  const [showCredPassword, setShowCredPassword] = useState(false);
+  const [isSavingCreds, setIsSavingCreds] = useState(false);
+  const [credError, setCredError] = useState<string | null>(null);
+  const [credSuccess, setCredSuccess] = useState<string | null>(null);
+  const [newRetailerInitialPassword, setNewRetailerInitialPassword] = useState('');
+
+  const loadCredentialsStatus = async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await api.getRetailerCredentialsStatus();
+      if (res && res.statusMap) {
+        setCredentialsStatus(res.statusMap);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (isAdmin) {
+      loadCredentialsStatus();
+    }
+  }, [isAdmin, retailers.length]);
+
+  const generateStrongPassword = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#';
+    const bytes = new Uint8Array(10);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    let out = '';
+    for (let i = 0; i < bytes.length; i++) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  };
+
+  const openCredentialModal = (retailer: Retailer) => {
+    setCredentialModalRetailer(retailer);
+    setCredPhone((retailer.phone || '').replace(/\D/g, '').slice(-10));
+    setCredPassword('');
+    setCredConfirmPassword('');
+    setShowCredPassword(true);
+    setCredError(null);
+    setCredSuccess(null);
+  };
+
+  const handleSaveRetailerCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credentialModalRetailer) return;
+    const cleanDigits = credPhone.replace(/\D/g, '').slice(-10);
+    if (cleanDigits.length !== 10) {
+      setCredError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (credPassword.length < 6) {
+      setCredError('Password must be at least 6 characters.');
+      return;
+    }
+    if (credPassword !== credConfirmPassword) {
+      setCredError('Passwords do not match.');
+      return;
+    }
+    setIsSavingCreds(true);
+    setCredError(null);
+    setCredSuccess(null);
+    try {
+      const res = await api.setRetailerCredentials(credentialModalRetailer.id, {
+        phone: cleanDigits,
+        password: credPassword
+      });
+      if (!res?.success) {
+        setCredError(res?.error || 'Failed to save login credentials.');
+        return;
+      }
+      setCredSuccess(
+        `Login saved for +91 ${cleanDigits}. Share this password securely with the retailer now — it will not be shown again.`
+      );
+      await loadCredentialsStatus();
+      setLocalRetailers(prev =>
+        prev.map(r => (r.id === credentialModalRetailer.id ? { ...r, phone: `+91${cleanDigits}` } : r))
+      );
+    } catch (err: any) {
+      setCredError(err?.message || 'Failed to save login credentials.');
+    } finally {
+      setIsSavingCreds(false);
+    }
+  };
 
   // Aggregate all beats, excluding any explicitly deleted beats (case-insensitive)
   const beats = Array.from(new Set([
@@ -827,7 +930,26 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
       };
 
       await onSaveRetailer(toSave);
-      
+
+      // If admin provided an initial login password while creating a new retailer, save it securely
+      const createdId = toSave.id;
+      if (isAdmin && !editingRetailer.id && newRetailerInitialPassword.trim()) {
+        const cleanDigits = (toSave.phone || '').replace(/\D/g, '').slice(-10);
+        if (cleanDigits.length === 10 && newRetailerInitialPassword.trim().length >= 6) {
+          const targetId = createdId || (await api.getRetailers()).find(r => (r.phone || '').replace(/\D/g, '').slice(-10) === cleanDigits)?.id;
+          if (targetId) {
+            await api.setRetailerCredentials(targetId, {
+              phone: cleanDigits,
+              password: newRetailerInitialPassword.trim()
+            }).catch((err: any) => {
+              console.warn('Initial password setup warning:', err?.message || err);
+            });
+            await loadCredentialsStatus();
+          }
+        }
+      }
+      setNewRetailerInitialPassword('');
+
       // Optimistic update to local retailers
       setLocalRetailers(prev => {
         const idx = prev.findIndex(r => r.id === toSave.id);
@@ -1215,6 +1337,18 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                         </>
                       )}
                     </span>
+
+                    {/* Admin Login Status Badge */}
+                    {isAdmin && (
+                      <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 border ${
+                        credentialsStatus[retailer.id]?.hasLogin
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}>
+                        <KeyRound className="w-2.5 h-2.5" />
+                        <span>{credentialsStatus[retailer.id]?.hasLogin ? 'Login Ready' : 'No Password'}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -1437,6 +1571,17 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                   
                   {isAdmin && (
                     <>
+                      {/* Admin-Only Set Login / Reset Password */}
+                      <button
+                        type="button"
+                        onClick={() => openCredentialModal(retailer)}
+                        className="px-2 py-1 text-[11px] font-semibold rounded-md bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition-colors flex items-center space-x-1 cursor-pointer"
+                        title="Set or reset retailer mobile login password"
+                      >
+                        <KeyRound className="w-3 h-3 text-blue-700" />
+                        <span>{credentialsStatus[retailer.id]?.hasLogin ? 'Reset Password' : 'Set Login'}</span>
+                      </button>
+
                       {/* Admin-Only Mark Active / Inactive */}
                       {retailer.status === 'inactive' ? (
                         <button
@@ -2194,6 +2339,35 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                 </div>
               </div>
 
+              {/* Optional Initial Login Password when Admin creates a new retailer */}
+              {isAdmin && !editingRetailer.id && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Initial Login Password (Optional)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewRetailerInitialPassword(generateStrongPassword())}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      Generate
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={newRetailerInitialPassword}
+                    onChange={(e) => setNewRetailerInitialPassword(e.target.value)}
+                    placeholder="Min 6 characters (can also set later)"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                  />
+                  <p className="text-[10px] text-slate-500">
+                    Retailer will sign in using their 10-digit mobile number and this password. Stored securely hashed.
+                  </p>
+                </div>
+              )}
+
               {/* Submit Buttons */}
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between space-x-2">
                 {editingRetailer.id && isAdmin && (
@@ -2937,6 +3111,157 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
             if (onRefreshVisits) onRefreshVisits();
           }}
         />
+      )}
+
+      {/* Admin Modal: Set / Reset Retailer Login Password */}
+      {isAdmin && credentialModalRetailer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setCredentialModalRetailer(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    {credentialsStatus[credentialModalRetailer.id]?.hasLogin
+                      ? 'Reset Retailer Password'
+                      : 'Set Retailer Login'}
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">
+                    {credentialModalRetailer.storeName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCredentialModalRetailer(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRetailerCredentials} className="p-5 space-y-4 text-xs">
+              {credError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{credError}</span>
+                </div>
+              )}
+
+              {credSuccess && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <span>{credSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Mapped Mobile Number (Login ID)
+                </label>
+                <div className="flex rounded-xl border border-slate-300 overflow-hidden bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
+                  <span className="px-3 py-2 bg-slate-50 border-r border-slate-200 font-semibold text-slate-600">
+                    +91
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    required
+                    value={credPhone}
+                    onChange={(e) => setCredPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="10-digit mobile number"
+                    className="w-full px-3 py-2 font-mono font-semibold text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">
+                    New Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const generated = generateStrongPassword();
+                      setCredPassword(generated);
+                      setCredConfirmPassword(generated);
+                      setShowCredPassword(true);
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Generate Password
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showCredPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full pl-3 pr-9 py-2 border border-slate-300 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCredPassword(!showCredPassword)}
+                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showCredPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showCredPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Confirm Password
+                </label>
+                <input
+                  type={showCredPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={credConfirmPassword}
+                  onChange={(e) => setCredConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5 leading-relaxed">
+                Password is securely hashed. Plain-text passwords are never stored.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCredentialModalRetailer(null)}
+                  className="px-3.5 py-2 text-slate-600 hover:bg-slate-100 rounded-xl font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCreds}
+                  className="px-4 py-2 bg-[#0B1E3F] hover:bg-[#132f5f] text-white rounded-xl font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingCreds && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Password</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
     </div>

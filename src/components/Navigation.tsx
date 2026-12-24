@@ -124,10 +124,9 @@ export const Navigation: React.FC<NavigationProps> = ({
     );
   } else if (currentRole === 'retailer') {
     navItems.push(
-      { id: 'products', label: 'Distributor Catalog', icon: <Package className="w-5 h-5" /> },
+      { id: 'products', label: 'Product Catalogue', icon: <Package className="w-5 h-5" /> },
       { id: 'orders', label: 'My Orders', icon: <ShoppingCart className="w-5 h-5" />, badge: ordersBadge },
-      { id: 'payments', label: 'My Payments & Ledger', icon: <IndianRupee className="w-5 h-5" /> },
-      { id: 'retailers', label: 'Store Profile & Credit', icon: <Store className="w-5 h-5" /> }
+      { id: 'payments', label: 'Payment History', icon: <IndianRupee className="w-5 h-5" /> }
     );
   } else {
     // Default fallback
@@ -475,17 +474,18 @@ export const Navigation: React.FC<NavigationProps> = ({
 
             {/* Quick Actions inside Drawer */}
             <div className="p-3 border-b border-slate-800/80 bg-slate-900/50">
-              <div className="grid grid-cols-2 gap-2">
+              <div className={`grid ${isRetailer ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
                 {isRetailer ? (
                   <button
                     onClick={() => {
                       setIsMobileMenuOpen(false);
-                      onSelectTab('products');
+                      if (onOpenNewOrder) onOpenNewOrder();
+                      else onSelectTab('products');
                     }}
-                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center justify-center space-x-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+                    className="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl flex items-center justify-center space-x-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
                   >
-                    <ShoppingCart className="w-4 h-4 text-amber-300" />
-                    <span>Catalog</span>
+                    <ShoppingCart className="w-4 h-4" />
+                    <span>+ New Order</span>
                   </button>
                 ) : (isSalesman || isAdmin) && onOpenNewOrder ? (
                   <button
@@ -499,7 +499,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                     <span>+ Punch Order</span>
                   </button>
                 ) : null}
-                {onOpenAICopilot && (
+                {!isRetailer && onOpenAICopilot && (
                   <button
                     onClick={() => {
                       setIsMobileMenuOpen(false);
@@ -514,8 +514,8 @@ export const Navigation: React.FC<NavigationProps> = ({
               </div>
             </div>
 
-            {/* UPI Connect Mobile Banner */}
-            {onOpenUpiConnect && (
+            {/* UPI Connect Mobile Banner (hidden for retailers) */}
+            {!isRetailer && onOpenUpiConnect && (
               <div className="px-3 pt-2">
                 <button
                   type="button"

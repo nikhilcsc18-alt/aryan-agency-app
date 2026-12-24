@@ -30,6 +30,19 @@ interface AuthContextType {
   isAuthModalOpen: boolean;
   openAuthModal: () => void;
   closeAuthModal: () => void;
+  signInRetailerWithPassword: (phone: string, password: string) => Promise<{ success: boolean; user?: User; retailer?: any; error?: string }>;
+  registerRetailerWithPassword: (data: {
+    storeName: string;
+    ownerName: string;
+    phone: string;
+    address: string;
+    area?: string;
+    email?: string;
+    gstin?: string;
+    panNumber?: string;
+    password: string;
+  }) => Promise<{ success: boolean; user?: User; retailer?: any; error?: string }>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{ success: boolean; message?: string; error?: string }>;
   signInWithOtp: (phone: string) => Promise<{ success: boolean; error?: string; message?: string }>;
   verifyOtp: (phone: string, token: string) => Promise<{ success: boolean; user?: User; isNewUser?: boolean; retailer?: any; error?: string }>;
   completeRetailerRegistration: (data: {
@@ -66,42 +79,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loadAuth = async () => {
     try {
       setIsLoading(true);
-      // Fetch user directory in the background without blocking the auth session check
-      api.getUsers()
-        .then(users => {
-          if (users && users.length > 0) {
-            setAllUsers(users);
-            // Enrich current user with database fields (e.g. gstin, panNumber, businessName) if not already set
-            setCurrentUser(prev => {
-              if (!prev) return prev;
-              const matched = users.find(u => u.id === prev.id || (u.email && prev.email && u.email.toLowerCase() === prev.email.toLowerCase()));
-              if (matched) {
-                const enriched = {
-                  ...prev,
-                  gstin: prev.gstin || matched.gstin || (prev.role === 'admin' ? '09BOGPG2620P1ZQ' : undefined),
-                  panNumber: prev.panNumber || matched.panNumber || (prev.role === 'admin' ? 'BOGPG2620P' : undefined),
-                  businessName: prev.businessName || matched.businessName || (prev.role === 'admin' ? 'Aryan Agency FMCG Distribution' : undefined),
-                  address: prev.address || matched.address,
-                  city: prev.city || matched.city,
-                  state: prev.state || matched.state,
-                  pincode: prev.pincode || matched.pincode,
-                  locationCoordinates: prev.locationCoordinates || matched.locationCoordinates
-                };
-                try {
-                  localStorage.setItem(`aryan_profile_${enriched.id}`, JSON.stringify(enriched));
-                  if (enriched.gstin) localStorage.setItem('aryan_agency_gstin', enriched.gstin);
-                } catch {}
-                return enriched;
-              }
-              return prev;
-            });
-          }
-        })
-        .catch(e => {
-          console.warn('Could not load users list:', e);
-        });
 
-      // Check if active Supabase session exists in storage with a guaranteed safe timeout
+      // 1. Primary: verify server-issued HttpOnly session cookie (works for retailers, staff, and admins)
+      const serverSession = await api.restoreServerSession();
+      if (serverSession?.success && serverSession.user) {
+        const u = serverSession.user;
+        setAuthenticatedUser(u);
+        setCurrentUser(u);
+        setApiAuthContext(
+          serverSession.token || null,
+          u.id,
+          u.role,
+          u.retailerId || null,
+          u.email || null
+        );
+        setIsAuthenticatedWithSupabase(false);
+        try {
+          localStorage.setItem('aryan_session_user', JSON.stringify(u));
+        } catch {}
+
+        // Only admins need the full user directory in the background
+        if (u.role === 'admin') {
+          api.getUsers().then(users => {
+            if (users && users.length > 0) setAllUsers(users);
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      // 2. Check if active Supabase session exists with a safe timeout
       if (isSupabaseConfigured) {
         try {
           const sessionPromise = supabaseService.getAuthSession();
@@ -130,17 +136,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             if (!dbProfile && session.user) {
-              const safePhone = session.user.phone || session.user.user_metadata?.phone || '+91 98000 00000';
+              const safePhone = session.user.phone || session.user.user_metadata?.phone || '';
               dbProfile = {
                 id: session.user.id,
-                name: session.user.user_metadata?.name || (session.user.email ? session.user.email.split('@')[0] : `Retailer (${safePhone.slice(-4)})`),
-                email: session.user.email || `retailer.${safePhone.replace(/\D/g, '').slice(-10)}@aryanagency.in`,
+                name: session.user.user_metadata?.name || (session.user.email ? session.user.email.split('@')[0] : 'Retailer'),
+                email: session.user.email || '',
                 phone: safePhone,
                 role: (session.user.user_metadata?.role as any) || 'retailer'
               };
             }
             if (dbProfile) {
-              // Hydrate from localStorage or session user_metadata to preserve GSTIN and profile details
               try {
                 const cached = localStorage.getItem(`aryan_profile_${dbProfile.id}`);
                 const cachedGstin = localStorage.getItem('aryan_agency_gstin');
@@ -167,8 +172,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 session.access_token || null,
                 dbProfile.id,
                 dbProfile.role,
-                dbProfile.retailerId || null
+                dbProfile.retailerId || null,
+                dbProfile.email || null
               );
+              if (dbProfile.role === 'admin') {
+                api.getUsers().then(users => {
+                  if (users && users.length > 0) setAllUsers(users);
+                }).catch(() => {});
+              }
               return;
             }
           }
@@ -177,19 +188,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // Check persistent local session cache across app restarts
+      // Clean up any stale unverified local session cache
       try {
-        const savedSession = localStorage.getItem('aryan_session_user');
-        if (savedSession) {
-          const parsed = JSON.parse(savedSession);
-          if (parsed && parsed.id && parsed.role) {
-            setAuthenticatedUser(parsed);
-            setCurrentUser(parsed);
-            setApiAuthContext(null, parsed.id, parsed.role, parsed.retailerId || null);
-            setIsAuthenticatedWithSupabase(false);
-            return;
-          }
-        }
+        localStorage.removeItem('aryan_session_user');
       } catch {}
 
       // No active session found: User must authenticate
@@ -270,11 +271,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           }
           setIsLoading(false);
-        } else if (event === 'SIGNED_OUT' || !session) {
-          setAuthenticatedUser(null);
-          setCurrentUser(null);
-          setApiAuthContext(null, null, null);
-          setIsAuthenticatedWithSupabase(false);
+        } else if (event === 'SIGNED_OUT') {
+          // Only clear if we were actually signed in via Supabase (don't wipe server-cookie retailer sessions)
+          setIsAuthenticatedWithSupabase(prev => {
+            if (prev) {
+              setAuthenticatedUser(null);
+              setCurrentUser(null);
+              setApiAuthContext(null, null, null, null);
+              try { localStorage.removeItem('aryan_session_user'); } catch {}
+            }
+            return false;
+          });
           setIsLoading(false);
         }
       });
@@ -312,51 +319,138 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const signInRetailerWithPassword = async (
+    phone: string,
+    password: string
+  ): Promise<{ success: boolean; user?: User; retailer?: any; error?: string }> => {
+    try {
+      const cleanDigits = phone.replace(/\D/g, '').slice(-10);
+      if (cleanDigits.length !== 10) {
+        return { success: false, error: 'Please enter a valid 10-digit mobile number.' };
+      }
+      if (!password) {
+        return { success: false, error: 'Please enter your password.' };
+      }
+
+      const res = await api.loginRetailerWithPassword(cleanDigits, password);
+      if (res && res.success && res.user) {
+        const user = res.user;
+        setAuthenticatedUser(user);
+        setCurrentUser(user);
+        setIsAuthenticatedWithSupabase(false);
+        setApiAuthContext(
+          res.token || null,
+          user.id,
+          user.role,
+          user.retailerId || res.retailer?.id || null,
+          user.email || null
+        );
+        try {
+          localStorage.setItem('aryan_session_user', JSON.stringify(user));
+        } catch {}
+        setIsAuthModalOpen(false);
+        return { success: true, user, retailer: res.retailer };
+      }
+      return { success: false, error: res?.error || 'Invalid mobile number or password.' };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Invalid mobile number or password.' };
+    }
+  };
+
+  const registerRetailerWithPassword = async (data: {
+    storeName: string;
+    ownerName: string;
+    phone: string;
+    address: string;
+    area?: string;
+    email?: string;
+    gstin?: string;
+    panNumber?: string;
+    password: string;
+  }): Promise<{ success: boolean; user?: User; retailer?: any; error?: string }> => {
+    try {
+      const cleanDigits = data.phone.replace(/\D/g, '').slice(-10);
+      const res = await api.registerRetailerWithPassword({
+        ...data,
+        phone: cleanDigits
+      });
+      if (res && res.success && res.user) {
+        const user = res.user;
+        setAuthenticatedUser(user);
+        setCurrentUser(user);
+        setIsAuthenticatedWithSupabase(false);
+        setApiAuthContext(
+          res.token || null,
+          user.id,
+          user.role,
+          user.retailerId || res.retailer?.id || null,
+          user.email || null
+        );
+        try {
+          localStorage.setItem('aryan_session_user', JSON.stringify(user));
+        } catch {}
+        setIsAuthModalOpen(false);
+        return { success: true, user, retailer: res.retailer };
+      }
+      return { success: false, error: res?.error || 'Could not complete registration. Please check your details.' };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not complete registration. Please try again.' };
+    }
+  };
+
+  const changePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+      const res = await api.changePassword(currentPassword, newPassword);
+      return res;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to update password.' };
+    }
+  };
+
   const signInWithEmail = async (email: string, pass: string): Promise<{ success: boolean; user?: User; error?: string }> => {
     try {
       const cleanEmail = email.trim().toLowerCase();
-      console.log('[AuthContext] Processing signInWithEmail for:', cleanEmail);
 
-      // 1. First attempt reliable server login (handles both Supabase-synced and ERP database credentials)
+      // 1. Primary server login (verifies scrypt password hash & sets HttpOnly session cookie)
+      let serverError: string | null = null;
       try {
         const loginRes = await api.loginWithEmail(cleanEmail, pass);
         if (loginRes && loginRes.success && loginRes.user) {
           const user = loginRes.user;
           setAuthenticatedUser(user);
           setCurrentUser(user);
-          setIsAuthenticatedWithSupabase(Boolean(isSupabaseConfigured));
+          setIsAuthenticatedWithSupabase(false);
           setApiAuthContext(
             loginRes.token || null,
             user.id,
             user.role,
-            user.retailerId || null
+            user.retailerId || null,
+            user.email || null
           );
+          try {
+            localStorage.setItem('aryan_session_user', JSON.stringify(user));
+          } catch {}
           setIsAuthModalOpen(false);
 
-          // If Supabase is configured, also initiate client session in background
           if (isSupabaseConfigured) {
-            supabaseService.signInWithEmail(cleanEmail, pass).catch(err => {
-              console.warn('[AuthContext] Background Supabase auth sync notice:', err?.message);
-            });
+            supabaseService.signInWithEmail(cleanEmail, pass).catch(() => {});
           }
-
-          console.log('[AuthContext] Login successful for:', user.email, 'Role:', user.role);
           return { success: true, user };
-        } else if (loginRes && loginRes.error && !loginRes.error.includes('Failed to fetch')) {
-          // If server explicitly returned an error (e.g. incorrect password or not found), check Supabase directly or return error
-          if (!isSupabaseConfigured) {
-            return { success: false, error: loginRes.error };
-          }
+        }
+        if (loginRes?.error) {
+          serverError = loginRes.error;
         }
       } catch (serverLoginErr: any) {
-        console.warn('[AuthContext] Server login endpoint exception, falling back to Supabase client:', serverLoginErr);
+        serverError = serverLoginErr?.message || null;
       }
 
-      // 2. Direct Supabase Client fallback if server endpoint was unreachable
+      // 2. Fallback to Supabase Auth directly (only for verified Supabase credentials — never hardcoded passwords)
       if (isSupabaseConfigured) {
         try {
           const res = await supabaseService.signInWithEmail(cleanEmail, pass);
-
           if (res.user) {
             setAuthenticatedUser(res.user);
             setCurrentUser(res.user);
@@ -367,100 +461,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               session?.access_token || null,
               res.user.id,
               res.user.role,
-              res.user.retailerId || null
+              res.user.retailerId || null,
+              res.user.email || null
             );
+            try {
+              localStorage.setItem('aryan_session_user', JSON.stringify(res.user));
+            } catch {}
             setIsAuthModalOpen(false);
-
-            console.log('[AuthContext] Supabase sign in successful:', res.user.email, 'Role:', res.user.role);
             return { success: true, user: res.user };
           }
         } catch (supabaseErr: any) {
-          console.error('[Supabase Auth Error]:', supabaseErr);
-
-          let usersList = allUsers;
-          if (!usersList || usersList.length === 0) {
-            try {
-              usersList = await api.getUsers();
-              if (usersList && usersList.length > 0) setAllUsers(usersList);
-            } catch (e) {
-              console.error('[AuthContext] Failed to fetch ERP users:', e);
-            }
-          }
-
-          const matchedUser = (usersList || []).find(
-            u => u.email.toLowerCase() === cleanEmail
-          );
-
-          if (matchedUser) {
-            const normalizedPass = pass.trim();
-            const isDefaultPassword =
-              normalizedPass === 'AryanAgency@2026' ||
-              normalizedPass.toLowerCase() === 'aryanagency@2026' ||
-              normalizedPass === 'password';
-
-            if (isDefaultPassword) {
-              setAuthenticatedUser(matchedUser);
-              setCurrentUser(matchedUser);
-              setIsAuthenticatedWithSupabase(false);
-              setApiAuthContext(null, matchedUser.id, matchedUser.role, matchedUser.retailerId || null);
-              setIsAuthModalOpen(false);
-
-              return { success: true, user: matchedUser };
-            }
-
-            return {
-              success: false,
-              error: 'Invalid password. Please check your credentials or contact administrator.'
-            };
-          }
-
           const errorMessage =
             supabaseErr?.message?.includes('Invalid login credentials')
               ? 'Invalid email or password. Please verify your credentials.'
-              : (supabaseErr?.message || 'Invalid email or password. Please check your credentials.');
-
+              : (serverError || supabaseErr?.message || 'Invalid email or password.');
           return { success: false, error: errorMessage };
         }
       }
 
-      // 3. Fallback for offline local user accounts
-      let usersList = allUsers;
-      if (!usersList || usersList.length === 0) {
-        try {
-          usersList = await api.getUsers();
-          if (usersList && usersList.length > 0) setAllUsers(usersList);
-        } catch (e) {
-          console.error('[AuthContext] Failed to fetch ERP users:', e);
-        }
-      }
-
-      const matchedUser = (usersList || []).find(
-        u => u.email.toLowerCase() === cleanEmail
-      );
-
-      if (matchedUser) {
-        if (pass.trim() === 'AryanAgency@2026' || pass.trim() === 'password') {
-          setAuthenticatedUser(matchedUser);
-          setCurrentUser(matchedUser);
-          setIsAuthenticatedWithSupabase(false);
-          setApiAuthContext(null, matchedUser.id, matchedUser.role, matchedUser.retailerId || null);
-          setIsAuthModalOpen(false);
-
-          return { success: true, user: matchedUser };
-        }
-
-        return {
-          success: false,
-          error: 'Invalid password. Please verify your credentials and try again.'
-        };
-      }
-
       return {
         success: false,
-        error: `No registered account found with email ${cleanEmail}. Please check the email address or ask your administrator.`
+        error: serverError || 'Invalid email or password. Please verify your credentials.'
       };
     } catch (err: any) {
-      console.error('[AuthContext] Unexpected signIn error:', err);
       return {
         success: false,
         error: err.message || 'Login failed. Please check your credentials.'
@@ -556,18 +579,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     try {
       setIsLoading(true);
+      await api.logoutServerSession();
       if (isSupabaseConfigured) {
-        await supabaseService.signOut();
+        await supabaseService.signOut().catch(() => {});
       }
+      try { localStorage.removeItem('aryan_session_user'); } catch {}
       setAuthenticatedUser(null);
       setCurrentUser(null);
-      setApiAuthContext(null, null, null);
+      setApiAuthContext(null, null, null, null);
       setIsAuthenticatedWithSupabase(false);
     } catch (err) {
       console.error('Logout error:', err);
       setAuthenticatedUser(null);
       setCurrentUser(null);
-      setApiAuthContext(null, null, null);
+      setApiAuthContext(null, null, null, null);
       setIsAuthenticatedWithSupabase(false);
     } finally {
       setIsLoading(false);
@@ -657,109 +682,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const signInWithOtp = async (phone: string): Promise<{ success: boolean; error?: string; message?: string }> => {
-    try {
-      const cleanDigits = phone.replace(/\D/g, '').slice(-10);
-      if (cleanDigits.length !== 10) {
-        return { success: false, error: 'Please enter a valid 10-digit Indian mobile number.' };
-      }
-      const formattedPhone = `+91${cleanDigits}`;
-
-      if (isSupabaseConfigured && supabaseService) {
-        try {
-          const res = await supabaseService.signInWithOtp(formattedPhone);
-          if (res && res.success) {
-            return res;
-          }
-        } catch (supaErr) {
-          console.warn('[Supabase signInWithOtp exception, falling back]:', supaErr);
-        }
-      }
-
-      const res = await api.sendOtp(formattedPhone);
-      return res;
-    } catch (err: any) {
-      console.error('[AuthContext] Error in signInWithOtp:', err);
-      return { success: false, error: err?.message || 'Failed to send OTP. Please try again.' };
-    }
+  const signInWithOtp = async (_phone: string): Promise<{ success: boolean; error?: string; message?: string }> => {
+    return {
+      success: false,
+      error: 'OTP login is disabled. Please sign in with your mobile number and password.'
+    };
   };
 
-  const verifyOtp = async (phone: string, token: string): Promise<{ success: boolean; user?: User; isNewUser?: boolean; retailer?: any; error?: string }> => {
-    try {
-      const cleanDigits = phone.replace(/\D/g, '').slice(-10);
-      const formattedPhone = `+91${cleanDigits}`;
-      const cleanToken = token.trim();
-
-      if (cleanToken.length < 4) {
-        return { success: false, error: 'Please enter a valid 6-digit OTP.' };
-      }
-
-      // 1. Try Supabase verification if configured
-      if (isSupabaseConfigured && supabaseService) {
-        try {
-          const supaRes = await supabaseService.verifyOtp(formattedPhone, cleanToken);
-          if (supaRes && supaRes.success) {
-            if (supaRes.user) {
-              const enrichedUser = {
-                ...supaRes.user,
-                businessName: (supaRes.retailer?.storeName && !supaRes.retailer.storeName.includes('Registered Retail Outlet'))
-                  ? supaRes.retailer.storeName 
-                  : (supaRes.user.businessName || supaRes.retailer?.storeName),
-                retailerId: supaRes.user.retailerId || supaRes.retailer?.id
-              };
-              setAuthenticatedUser(enrichedUser);
-              setCurrentUser(enrichedUser);
-              setIsAuthenticatedWithSupabase(true);
-              setApiAuthContext(
-                supaRes.session?.access_token || null,
-                enrichedUser.id,
-                enrichedUser.role,
-                enrichedUser.retailerId || null
-              );
-              try {
-                localStorage.setItem('aryan_session_user', JSON.stringify(enrichedUser));
-              } catch {}
-              return { success: true, isNewUser: false, user: enrichedUser, retailer: supaRes.retailer };
-            } else if (supaRes.isNewUser) {
-              return { success: true, isNewUser: true };
-            }
-          }
-        } catch (supaErr) {
-          console.warn('[Supabase verifyOtp exception, trying server API fallback]:', supaErr);
-        }
-      }
-
-      // 2. Server API verification
-      const res = await api.verifyOtp(formattedPhone, cleanToken);
-      if (res && res.success) {
-        if (res.user) {
-          const enrichedUser = {
-            ...res.user,
-            businessName: (res.retailer?.storeName && !res.retailer.storeName.includes('Registered Retail Outlet'))
-              ? res.retailer.storeName 
-              : (res.user.businessName || res.retailer?.storeName),
-            retailerId: res.user.retailerId || res.retailer?.id
-          };
-          setAuthenticatedUser(enrichedUser);
-          setCurrentUser(enrichedUser);
-          setIsAuthenticatedWithSupabase(false);
-          setApiAuthContext(null, enrichedUser.id, enrichedUser.role, enrichedUser.retailerId || null);
-          try {
-            localStorage.setItem('aryan_session_user', JSON.stringify(enrichedUser));
-          } catch {}
-          return { success: true, isNewUser: false, user: enrichedUser, retailer: res.retailer };
-        }
-        return { success: true, isNewUser: true, retailer: res.retailer };
-      }
-
-      return { success: false, error: res?.error || 'Invalid or expired OTP. Please try again.' };
-    } catch (err: any) {
-      console.error('[AuthContext] Error in verifyOtp:', err);
-      return { success: false, error: err?.message || 'Failed to verify OTP. Please try again.' };
-    }
+  const verifyOtp = async (_phone: string, _token: string): Promise<{ success: boolean; user?: User; isNewUser?: boolean; retailer?: any; error?: string }> => {
+    return {
+      success: false,
+      error: 'OTP login is disabled. Please sign in with your mobile number and password.'
+    };
   };
 
-  const completeRetailerRegistration = async (data: {
+  const completeRetailerRegistration = async (_data: {
     phone: string;
     storeName?: string;
     ownerName?: string;
@@ -772,23 +709,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     lat?: number;
     lng?: number;
   }): Promise<{ success: boolean; user?: User; error?: string }> => {
-    try {
-      const res = await api.registerRetailerWithOtp(data);
-      if (res && res.success && res.user) {
-        setAuthenticatedUser(res.user);
-        setCurrentUser(res.user);
-        setIsAuthenticatedWithSupabase(false);
-        setApiAuthContext(null, res.user.id, res.user.role, res.user.retailerId || null);
-        try {
-          localStorage.setItem('aryan_session_user', JSON.stringify(res.user));
-        } catch {}
-        return { success: true, user: res.user };
-      }
-      return { success: false, error: res?.error || 'Failed to complete registration. Please try again.' };
-    } catch (err: any) {
-      console.error('[AuthContext] Error in completeRetailerRegistration:', err);
-      return { success: false, error: err?.message || 'Registration error' };
-    }
+    return {
+      success: false,
+      error: 'OTP registration is disabled. Contact Aryan Agency admin to create your retailer account.'
+    };
   };
 
   const currentRole: UserRole | '' = currentUser?.role || '';
@@ -835,6 +759,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthModalOpen,
         openAuthModal: () => setIsAuthModalOpen(true),
         closeAuthModal: () => setIsAuthModalOpen(false),
+        signInRetailerWithPassword,
+        registerRetailerWithPassword,
+        changePassword,
         signInWithOtp,
         verifyOtp,
         completeRetailerRegistration,

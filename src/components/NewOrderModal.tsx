@@ -317,27 +317,29 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           {/* Mode Switcher */}
           <div className="flex items-center space-x-2">
-            <div className="bg-slate-200 p-0.5 rounded-lg flex text-xs">
-              <button
-                type="button"
-                onClick={() => setOrderMode('catalog')}
-                className={`px-3 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
-                  orderMode === 'catalog' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Catalog Grid
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrderMode('ai_parser')}
-                className={`px-3 py-1 rounded-md font-semibold transition-colors flex items-center space-x-1 cursor-pointer ${
-                  orderMode === 'ai_parser' ? 'bg-[#2563eb] text-white shadow-xs' : 'text-[#2563eb]'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                <span>AI WhatsApp / Voice</span>
-              </button>
-            </div>
+            {!isRetailer && (
+              <div className="bg-slate-200 p-0.5 rounded-lg flex text-xs">
+                <button
+                  type="button"
+                  onClick={() => setOrderMode('catalog')}
+                  className={`px-3 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                    orderMode === 'catalog' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Catalog Grid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderMode('ai_parser')}
+                  className={`px-3 py-1 rounded-md font-semibold transition-colors flex items-center space-x-1 cursor-pointer ${
+                    orderMode === 'ai_parser' ? 'bg-[#2563eb] text-white shadow-xs' : 'text-[#2563eb]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  <span>AI WhatsApp / Voice</span>
+                </button>
+              </div>
+            )}
 
             <button 
               onClick={onClose}

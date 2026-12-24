@@ -1,35 +1,26 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { User } from '../types';
 import { AryanAgencyLogo } from './AryanAgencyLogo';
-import { 
-  Lock, 
-  Mail, 
-  Eye, 
-  EyeOff, 
-  AlertCircle, 
-  Loader2, 
-  CheckCircle2, 
-  ArrowRight, 
-  ArrowLeft, 
-  ShieldCheck, 
-  Phone, 
-  ShoppingCart, 
-  Receipt, 
-  MapPin, 
-  LogIn, 
-  Shield, 
-  Clock, 
-  Download, 
-  Smartphone, 
-  Truck, 
-  Check, 
-  Sparkles,
-  RefreshCw,
+import { ApnaStoreWatermarkOverlay } from './BrandSplashScreen';
+import {
+  Lock,
+  Mail,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  Loader2,
+  CheckCircle2,
+  ArrowLeft,
+  Phone,
+  LogIn,
+  KeyRound,
   Store,
-  KeyRound
+  UserPlus,
+  MapPin,
+  FileText,
+  ShieldCheck
 } from 'lucide-react';
-import { AppDownloadModal } from './AppDownloadModal';
 
 interface LoginPageProps {
   onLoginSuccess?: (user?: User) => void;
@@ -37,989 +28,756 @@ interface LoginPageProps {
   initialMode?: 'signin' | 'signup' | 'forgot';
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ 
+export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
-  onBackToHome,
   initialMode = 'signin'
 }) => {
-  const { 
-    signInWithOtp, 
-    verifyOtp, 
-    completeRetailerRegistration, 
-    signInWithEmail, 
-    resetPassword 
+  const {
+    signInRetailerWithPassword,
+    registerRetailerWithPassword,
+    signInWithEmail,
+    resetPassword
   } = useAuth();
 
-  // Authentication method: 'otp' (primary for retailers) or 'password' (for distributor staff/admin)
-  const [authMethod, setAuthMethod] = useState<'otp' | 'password'>('otp');
+  // Default tab: 'retailer' (mobile + password / KYC onboarding) or 'staff' (work email + password)
+  const [authTab, setAuthTab] = useState<'retailer' | 'staff'>('retailer');
 
-  // OTP flow stages: 'phone' -> 'verify' -> 'onboard'
-  const [otpStep, setOtpStep] = useState<'phone' | 'verify' | 'onboard'>('phone');
+  // Retailer login / onboarding mode
+  const [retailerMode, setRetailerMode] = useState<'signin' | 'signup'>(
+    initialMode === 'signup' ? 'signup' : 'signin'
+  );
+
+  // Retailer login state
   const [mobileNumber, setMobileNumber] = useState('');
-  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
-  const [countdown, setCountdown] = useState(30);
-  const [canResend, setCanResend] = useState(false);
+  const [retailerPassword, setRetailerPassword] = useState('');
+  const [showRetailerPassword, setShowRetailerPassword] = useState(false);
 
-  // New Retailer Onboarding Fields (EMAIL IS COMPLETELY OPTIONAL)
-  const [onboardStoreName, setOnboardStoreName] = useState('');
-  const [onboardOwnerName, setOnboardOwnerName] = useState('');
-  const [onboardEmail, setOnboardEmail] = useState('');
-  const [onboardAddress, setOnboardAddress] = useState('');
+  // New retailer KYC onboarding state
+  const [regStoreName, setRegStoreName] = useState('');
+  const [regOwnerName, setRegOwnerName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regAddress, setRegAddress] = useState('');
+  const [regArea, setRegArea] = useState('');
+  const [regGstin, setRegGstin] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
 
-  // Password / Staff mode state
-  const [staffMode, setStaffMode] = useState<'signin' | 'forgot'>('signin');
+  // Staff & Admin login state
+  const [staffMode, setStaffMode] = useState<'signin' | 'forgot'>(
+    initialMode === 'forgot' ? 'forgot' : 'signin'
+  );
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showStaffPassword, setShowStaffPassword] = useState(false);
 
-  // General UI state
+  // UI feedback state
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
 
-  // Input refs for 6-digit OTP fields
-  const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  // 30-Second Resend Countdown Timer
-  useEffect(() => {
-    let timer: any;
-    if (otpStep === 'verify' && countdown > 0) {
-      timer = setInterval(() => {
-        setCountdown(prev => {
-          if (prev <= 1) {
-            setCanResend(true);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
-    return () => clearInterval(timer);
-  }, [otpStep, countdown]);
-
-  // Load remembered staff email if any
   useEffect(() => {
     try {
       const savedEmail = localStorage.getItem('aryan_remembered_email');
-      const savedRemember = localStorage.getItem('aryan_remember_me');
       if (savedEmail) setEmail(savedEmail);
-      if (savedRemember !== null) setRememberMe(savedRemember === 'true');
     } catch {}
   }, []);
 
-  // Format 10-digit clean mobile number
   const cleanMobile = mobileNumber.replace(/\D/g, '').slice(-10);
+  const cleanRegPhone = regPhone.replace(/\D/g, '').slice(-10);
 
-  // -------------------------------------------------------------
-  // 1. SEND OTP ACTION
-  // -------------------------------------------------------------
-  const handleSendOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleRetailerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
     setSuccess(null);
 
     if (cleanMobile.length !== 10) {
+      setError('Please enter your 10-digit registered mobile number.');
+      return;
+    }
+    if (!retailerPassword) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await signInRetailerWithPassword(cleanMobile, retailerPassword);
+      if (!res.success) {
+        setError(res.error || 'Invalid mobile number or password.');
+        return;
+      }
+      if (onLoginSuccess) {
+        onLoginSuccess(res.user);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to sign in. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRetailerRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+
+    if (regStoreName.trim().length < 2) {
+      setError('Please enter your store or shop name.');
+      return;
+    }
+    if (regOwnerName.trim().length < 2) {
+      setError('Please enter the owner or proprietor name.');
+      return;
+    }
+    if (cleanRegPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanRegPhone)) {
       setError('Please enter a valid 10-digit Indian mobile number.');
       return;
     }
-
-    setLoading(true);
-    try {
-      const res = await signInWithOtp(cleanMobile);
-      if (!res.success) {
-        setError(res.error || 'Failed to send OTP. Please check your mobile number and try again.');
-      } else {
-        setSuccess(`Verification code dispatched to +91 ${cleanMobile}`);
-        setOtpStep('verify');
-        setCountdown(30);
-        setCanResend(false);
-        setOtpDigits(['', '', '', '', '', '']);
-        setTimeout(() => {
-          otpInputRefs.current[0]?.focus();
-        }, 150);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Network error while sending OTP.');
-    } finally {
-      setLoading(false);
+    if (regAddress.trim().length < 5) {
+      setError('Please enter your full shop address.');
+      return;
     }
-  };
-
-  // -------------------------------------------------------------
-  // 2. RESEND OTP ACTION
-  // -------------------------------------------------------------
-  const handleResendOtp = async () => {
-    if (!canResend || loading) return;
-    setError(null);
-    setSuccess(null);
-    setLoading(true);
-    try {
-      const res = await signInWithOtp(cleanMobile);
-      if (!res.success) {
-        setError(res.error || 'Failed to resend OTP. Please try again.');
-      } else {
-        setSuccess(`A new OTP has been sent to +91 ${cleanMobile}`);
-        setCountdown(30);
-        setCanResend(false);
-        setOtpDigits(['', '', '', '', '', '']);
-        setTimeout(() => otpInputRefs.current[0]?.focus(), 100);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Error resending OTP.');
-    } finally {
-      setLoading(false);
+    if (regPassword.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
     }
-  };
-
-  // -------------------------------------------------------------
-  // 3. VERIFY OTP ACTION
-  // -------------------------------------------------------------
-  const handleVerifyOtp = async (otpCodeToVerify?: string) => {
-    const code = otpCodeToVerify || otpDigits.join('');
-    if (code.length !== 6) {
-      setError('Please enter the complete 6-digit verification code.');
+    if (regPassword !== regConfirmPassword) {
+      setError('Passwords do not match. Please re-enter carefully.');
       return;
     }
 
-    setError(null);
-    setSuccess(null);
     setLoading(true);
-
     try {
-      const res = await verifyOtp(cleanMobile, code);
+      const res = await registerRetailerWithPassword({
+        storeName: regStoreName.trim(),
+        ownerName: regOwnerName.trim(),
+        phone: cleanRegPhone,
+        address: regAddress.trim(),
+        area: regArea.trim() || undefined,
+        gstin: regGstin.trim() ? regGstin.trim().toUpperCase() : undefined,
+        email: regEmail.trim() || undefined,
+        password: regPassword
+      });
+
       if (!res.success) {
-        setError(res.error || 'Invalid or expired verification code. Please check the SMS and try again.');
-        setLoading(false);
+        setError(res.error || 'Unable to submit registration. Please check your details.');
         return;
       }
 
-      // Existing User: Log in directly!
-      if (!res.isNewUser && res.user) {
-        setSuccess('Authentication successful! Loading dashboard...');
-        if (onLoginSuccess) {
-          setTimeout(() => {
-            onLoginSuccess(res.user);
-          }, 350);
-        }
-        return;
-      }
-
-      // New Retailer: Show quick profile screen where email is completely optional
-      setOtpStep('onboard');
-      setOnboardStoreName('');
-      setOnboardOwnerName('');
-      setOnboardEmail('');
-      setOnboardAddress('');
-      setSuccess('Mobile number verified! You can enter store details or complete your profile later.');
-    } catch (err: any) {
-      setError(err.message || 'OTP verification failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Handle individual OTP box typing
-  const handleOtpBoxChange = (index: number, val: string) => {
-    const sanitized = val.replace(/\D/g, '');
-    const newDigits = [...otpDigits];
-
-    // Handle paste of full 6 digits
-    if (sanitized.length > 1) {
-      const pasted = sanitized.slice(0, 6).split('');
-      for (let i = 0; i < 6; i++) {
-        newDigits[i] = pasted[i] || '';
-      }
-      setOtpDigits(newDigits);
-      if (pasted.length === 6) {
-        handleVerifyOtp(pasted.join(''));
-      } else {
-        const nextIdx = Math.min(pasted.length, 5);
-        otpInputRefs.current[nextIdx]?.focus();
-      }
-      return;
-    }
-
-    newDigits[index] = sanitized.slice(-1);
-    setOtpDigits(newDigits);
-
-    if (sanitized && index < 5) {
-      otpInputRefs.current[index + 1]?.focus();
-    }
-
-    // Auto verify when all 6 digits entered
-    if (newDigits.every(d => d !== '') && index === 5) {
-      handleVerifyOtp(newDigits.join(''));
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpInputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  // -------------------------------------------------------------
-  // 4. COMPLETE NEW RETAILER ONBOARDING
-  // -------------------------------------------------------------
-  const handleCompleteOnboarding = async (skipDetails: boolean = false) => {
-    setError(null);
-    setSuccess(null);
-    setLoading(true);
-
-    try {
-      const payload = {
-        phone: cleanMobile,
-        storeName: skipDetails ? '' : onboardStoreName.trim(),
-        ownerName: skipDetails ? '' : onboardOwnerName.trim(),
-        email: skipDetails ? '' : onboardEmail.trim(), // STRICTLY OPTIONAL
-        address: skipDetails ? '' : onboardAddress.trim()
-      };
-
-      const res = await completeRetailerRegistration(payload);
-      if (!res.success) {
-        setError(res.error || 'Registration failed. Please try again.');
-        setLoading(false);
-        return;
-      }
-
-      setSuccess('Account created successfully! Loading store dashboard...');
       if (onLoginSuccess) {
-        setTimeout(() => {
-          onLoginSuccess(res.user);
-        }, 400);
+        onLoginSuccess(res.user);
       }
     } catch (err: any) {
-      setError(err.message || 'Registration error.');
+      setError(err?.message || 'Unable to submit registration. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  // -------------------------------------------------------------
-  // 5. STAFF / ADMIN PASSWORD AUTHENTICATION
-  // -------------------------------------------------------------
   const handleStaffSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Please enter your work email address.');
+      return;
+    }
+
     setLoading(true);
-
     try {
-      const cleanEmail = email.trim().toLowerCase();
-
-      if (staffMode === 'signin') {
-        if (!cleanEmail || !password) {
-          setError('Please enter your work email and password.');
-          setLoading(false);
-          return;
-        }
-
-        try {
-          if (rememberMe) {
-            localStorage.setItem('aryan_remembered_email', cleanEmail);
-            localStorage.setItem('aryan_remember_me', 'true');
-          } else {
-            localStorage.removeItem('aryan_remembered_email');
-            localStorage.setItem('aryan_remember_me', 'false');
-          }
-        } catch {}
-
-        const res = await signInWithEmail(cleanEmail, password);
-        if (!res.success) {
-          setError(res.error || 'Invalid credentials. Please verify your email and password.');
-        } else {
-          setSuccess('Signed in successfully! Redirecting...');
-          if (onLoginSuccess) {
-            setTimeout(() => onLoginSuccess(res.user), 300);
-          }
-        }
-      } else if (staffMode === 'forgot') {
-        if (!cleanEmail) {
-          setError('Please enter your registered work email address.');
-          setLoading(false);
-          return;
-        }
+      if (staffMode === 'forgot') {
         const res = await resetPassword(cleanEmail);
         if (!res.success) {
           setError(res.error || 'Password reset request failed.');
         } else {
-          setSuccess(res.message || 'Password reset instructions dispatched to your email.');
+          setSuccess(res.message || 'Password reset instructions sent.');
         }
+        return;
+      }
+
+      if (!staffPassword) {
+        setError('Please enter your password.');
+        return;
+      }
+
+      try {
+        localStorage.setItem('aryan_remembered_email', cleanEmail);
+      } catch {}
+
+      const res = await signInWithEmail(cleanEmail, staffPassword);
+      if (!res.success) {
+        setError(res.error || 'Invalid email or password.');
+        return;
+      }
+      if (onLoginSuccess) {
+        onLoginSuccess(res.user);
       }
     } catch (err: any) {
-      setError(err.message || 'Authentication error.');
+      setError(err?.message || 'Unable to sign in. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen w-full flex flex-col font-sans selection:bg-blue-600 selection:text-white bg-slate-950 relative overflow-x-hidden">
-      
-      {/* Top Banner on Mobile */}
-      <div className="lg:hidden w-full bg-gradient-to-r from-blue-900 via-[#07152d] to-slate-900 text-white px-4 py-2.5 flex items-center justify-between border-b border-blue-800/40 text-xs">
-        <div className="flex items-center space-x-2">
-          {onBackToHome && (
-            <button
-              type="button"
-              onClick={onBackToHome}
-              className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-amber-300 font-bold text-[11px]"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Home</span>
-            </button>
-          )}
-          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="font-semibold text-slate-200">Apna Store • Smart Shopping. Trusted Services.</span>
+    <div className="relative min-h-screen w-full bg-slate-50 flex flex-col justify-center items-center px-4 py-8 overflow-x-hidden font-sans text-slate-900">
+      <ApnaStoreWatermarkOverlay subtle />
+
+      <div className="relative z-10 w-full max-w-sm">
+        {/* Clean Brand Header */}
+        <div className="flex flex-col items-center text-center mb-5">
+          <div className="mb-3 rounded-2xl overflow-hidden shadow-sm border border-slate-200 bg-white">
+            <AryanAgencyLogo variant="icon" size="lg" />
+          </div>
+          <h1 className="text-2xl font-black tracking-tight text-[#0B1E3F]">
+            Apna <span className="text-[#F59E0B]">Store</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Smart Shopping. Trusted Services.
+          </p>
         </div>
-        <a 
-          href="tel:+919140529661" 
-          className="inline-flex items-center space-x-1 text-amber-400 font-bold hover:text-amber-300"
-        >
-          <Phone className="w-3 h-3" />
-          <span>+91 9140529661</span>
-        </a>
-      </div>
 
-      {/* Main Split Screen Container */}
-      <div className="flex-1 flex flex-col lg:flex-row w-full min-h-screen relative">
-        
-        {/* ========================================================= */}
-        {/* LEFT SIDE: ENTERPRISE SHOWCASE & BRANDING                */}
-        {/* ========================================================= */}
-        <section className="w-full lg:w-[50%] xl:w-[52%] bg-gradient-to-br from-[#030914] via-[#07172e] to-[#0a2347] text-white p-5 sm:p-7 md:p-8 lg:p-10 xl:p-12 relative flex flex-col justify-between overflow-hidden z-10 shadow-2xl border-b lg:border-b-0 lg:border-r border-blue-900/40">
-          
-          <div 
-            className="absolute inset-0 bg-[radial-gradient(#38bdf8_1px,transparent_1px)] [background-size:24px_24px] opacity-[0.06] pointer-events-none" 
-            aria-hidden="true" 
-          />
-          <div 
-            className="absolute -top-28 -left-28 w-[420px] h-[420px] rounded-full bg-blue-600/18 blur-[100px] pointer-events-none" 
-            aria-hidden="true" 
-          />
-          <div 
-            className="absolute -bottom-24 left-1/3 w-[400px] h-[400px] rounded-full bg-indigo-500/15 blur-[120px] pointer-events-none" 
-            aria-hidden="true" 
-          />
-
-          {/* Top Brand Bar */}
-          <div className="relative z-10">
-            <div className="flex items-center justify-between mb-6">
-              <div className="flex items-center space-x-3">
-                <div className="rounded-2xl overflow-hidden shadow-lg shadow-blue-950/40 ring-2 ring-amber-400/40 shrink-0">
-                  <AryanAgencyLogo variant="icon" size="lg" />
-                </div>
-                <div>
-                  <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-baseline">
-                    APNA <span className="text-amber-400 ml-1.5 font-extrabold">STORE</span>
-                  </h1>
-                  <p className="text-[11px] text-blue-200/90 font-medium">
-                    Smart Shopping. Trusted Services.
-                  </p>
-                  <p className="text-[10px] text-slate-400 font-normal">
-                    Powered by Aryan Agency
-                  </p>
-                </div>
-              </div>
-
-              {onBackToHome && (
-                <button
-                  type="button"
-                  onClick={onBackToHome}
-                  className="hidden lg:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-amber-300 transition-colors cursor-pointer border border-white/10"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Store</span>
-                </button>
-              )}
-            </div>
-
-            {/* Badge */}
-            <div className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-blue-500/15 border border-blue-400/30 text-blue-300 text-xs font-semibold mb-6">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>Direct Kirana Wholesale Ordering &amp; Delivery</span>
-            </div>
-
-            <div className="space-y-3 mb-8">
-              <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white leading-tight">
-                Kirana Store &amp; Retailer Portal <br />
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200">
-                  Fast Mobile OTP Sign In
-                </span>
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed max-w-lg">
-                Sign in with your 10-digit mobile number. Receive a 6-digit SMS code to instantly check wholesale catalog prices, place orders, track van dispatches, and review khata ledgers.
-              </p>
-            </div>
-
-            {/* Key Value Props */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl text-xs">
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-start space-x-2.5">
-                <Smartphone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold text-white block">Mobile Number + OTP</span>
-                  <span className="text-slate-400 text-[11px]">Instant sign in without memorizing passwords or mandatory emails</span>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-start space-x-2.5">
-                <Truck className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold text-white block">Utraula &amp; Balrampur Beat Delivery</span>
-                  <span className="text-slate-400 text-[11px]">Direct FMCG dispatch to your shop doorstep</span>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-start space-x-2.5">
-                <Receipt className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold text-white block">Digital Khata &amp; Invoices</span>
-                  <span className="text-slate-400 text-[11px]">Real-time statement, outstanding balance and payment receipts</span>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-start space-x-2.5">
-                <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold text-white block">Secure Supabase Session</span>
-                  <span className="text-slate-400 text-[11px]">Isolated retailer data privacy protected by row-level security</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Android App Download Callout on Left */}
-          <div className="mt-8 pt-5 border-t border-white/10 flex items-center justify-between">
-            <div className="flex items-center space-x-2 text-xs text-slate-300">
-              <Download className="w-4 h-4 text-emerald-400" />
-              <span>Download Android App (Official APK)</span>
-            </div>
+        {/* Simple Login / Onboarding Card */}
+        <div className="bg-white/95 backdrop-blur-xs rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
+          {/* 2-Tab Switcher: Retailer vs Staff & Admin */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-5 text-xs font-semibold">
             <button
               type="button"
-              onClick={() => setIsDownloadModalOpen(true)}
-              className="px-3 py-1.5 text-xs font-bold bg-white/10 hover:bg-white/20 text-white rounded-lg border border-white/20 cursor-pointer"
+              id="login-tab-retailer"
+              onClick={() => {
+                setAuthTab('retailer');
+                setError(null);
+                setSuccess(null);
+              }}
+              className={`py-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                authTab === 'retailer'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Get App APK
+              <Store className="w-3.5 h-3.5" />
+              <span>Retailer</span>
+            </button>
+            <button
+              type="button"
+              id="login-tab-staff"
+              onClick={() => {
+                setAuthTab('staff');
+                setStaffMode('signin');
+                setError(null);
+                setSuccess(null);
+              }}
+              className={`py-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                authTab === 'staff'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Staff &amp; Admin</span>
             </button>
           </div>
 
-        </section>
-
-        {/* ========================================================= */}
-        {/* RIGHT SIDE: CLEAN AUTHENTICATION CARD                     */}
-        {/* ========================================================= */}
-        <section className="w-full lg:w-[50%] xl:w-[48%] bg-slate-900/60 backdrop-blur-md flex flex-col justify-center items-center p-4 sm:p-6 md:p-8 lg:p-10 relative z-20">
-          
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 p-6 sm:p-8 text-slate-900 relative">
-            
-            {/* Header Brand Badge on Mobile */}
-            <div className="flex flex-col items-center text-center mb-4 lg:hidden">
-              <div className="mb-2 rounded-2xl overflow-hidden shadow-md ring-1 ring-slate-200">
-                <AryanAgencyLogo variant="icon" size="xl" />
-              </div>
-              <h2 className="text-xl font-black text-slate-900 tracking-tight">
-                Apna <span className="text-amber-500 font-extrabold">Store</span>
-              </h2>
-              <p className="text-[11px] text-slate-600 font-medium">Smart Shopping. Trusted Services.</p>
-              <p className="text-[10px] text-slate-400">Powered by Aryan Agency</p>
-            </div>
-
-            {/* Auth Method Switcher Tabs: Mobile OTP vs Staff Login */}
-            <div className="flex items-center p-1 bg-slate-100 rounded-xl mb-5 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMethod('otp');
-                  setError(null);
-                  setSuccess(null);
-                }}
-                className={`flex-1 py-2 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                  authMethod === 'otp'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+          {error && (() => {
+            const isPasswordNotSet = error.toLowerCase().includes('not set');
+            return (
+              <div
+                className={`mb-4 p-3 rounded-xl text-xs flex items-start gap-2 border ${
+                  isPasswordNotSet
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
                 }`}
               >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Mobile OTP Login</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMethod('password');
-                  setError(null);
-                  setSuccess(null);
-                }}
-                className={`flex-1 py-2 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                  authMethod === 'password'
-                    ? 'bg-slate-800 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Staff &amp; Admin</span>
-              </button>
+                <AlertCircle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    isPasswordNotSet ? 'text-amber-600' : 'text-rose-600'
+                  }`}
+                />
+                <div className="space-y-1">
+                  <p className="leading-snug">{error}</p>
+                  {isPasswordNotSet && (
+                    <a
+                      href="tel:+919140529661"
+                      className="inline-flex items-center gap-1 font-semibold text-amber-900 underline"
+                    >
+                      <Phone className="w-3 h-3" />
+                      <span>Call Admin (+91 9140529661)</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {success && (
+            <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              <p className="leading-snug">{success}</p>
             </div>
+          )}
 
-            {/* Error Message Alert */}
-            {error && (
-              <div className="mb-4 p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs flex items-start gap-2.5 animate-in fade-in">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                <div className="flex-1">
-                  <p className="font-bold text-rose-900">Notice</p>
-                  <p className="mt-0.5 leading-relaxed text-rose-700">{error}</p>
-                </div>
-              </div>
-            )}
-
-            {/* Success Message Alert */}
-            {success && (
-              <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2.5 animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-                <div className="flex-1">
-                  <p className="font-bold text-emerald-900">Success</p>
-                  <p className="mt-0.5 leading-relaxed text-emerald-700">{success}</p>
-                </div>
-              </div>
-            )}
-
-            {/* ========================================================= */}
-            {/* 1. MOBILE NUMBER + OTP AUTHENTICATION FLOW (DEFAULT)      */}
-            {/* ========================================================= */}
-            {authMethod === 'otp' && (
-              <div>
-                
-                {/* ------------------------------------------------------- */}
-                {/* STAGE 1: ENTER MOBILE NUMBER & SEND OTP                 */}
-                {/* ------------------------------------------------------- */}
-                {otpStep === 'phone' && (
-                  <form onSubmit={handleSendOtp} className="space-y-4">
-                    <div className="text-left mb-3">
-                      <h3 className="text-base font-bold text-slate-900">
-                        Retailer Sign In
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Enter your 10-digit mobile number to receive a secure SMS verification code.
-                      </p>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                        Mobile Number <span className="text-rose-500">*</span>
-                      </label>
-                      <div className="relative flex rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 overflow-hidden shadow-2xs">
-                        {/* Fixed India Country Code +91 */}
-                        <div className="bg-slate-100 px-3.5 py-3 border-r border-slate-300 flex items-center space-x-1.5 text-slate-800 font-bold text-xs sm:text-sm select-none">
-                          <span>🇮🇳</span>
-                          <span>+91</span>
-                        </div>
-                        <input
-                          type="tel"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={10}
-                          required
-                          disabled={loading}
-                          autoFocus
-                          value={mobileNumber}
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/\D/g, '').slice(0, 10);
-                            setMobileNumber(val);
-                          }}
-                          placeholder="98XXXXXXXX"
-                          className="w-full px-3.5 py-3 text-slate-900 font-mono text-sm sm:text-base font-bold tracking-wider placeholder-slate-400 focus:outline-none bg-white"
-                        />
-                      </div>
-                      <span className="text-[11px] text-slate-400 mt-1 block">
-                        OTP will be sent to your mobile number via SMS
-                      </span>
-                    </div>
-
-                    {/* Submit Button */}
-                    <button
-                      type="submit"
-                      disabled={loading || cleanMobile.length !== 10}
-                      className="w-full py-3.5 px-4 bg-gradient-to-r from-blue-600 via-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 active:scale-[0.99] text-white text-sm font-bold rounded-xl shadow-lg shadow-blue-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {loading ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Sending OTP...</span>
-                        </>
-                      ) : (
-                        <>
-                          <span>Send OTP</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </>
-                      )}
-                    </button>
-
-                    {/* Help Note */}
-                    <div className="p-3 bg-blue-50/60 rounded-xl border border-blue-100 text-[11px] text-slate-600 space-y-1">
-                      <p className="font-semibold text-blue-900 flex items-center space-x-1">
-                        <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Instant Access</span>
-                      </p>
-                      <p>
-                        Existing retailers are logged in immediately. New accounts can complete their store profile without requiring an email address.
-                      </p>
-                    </div>
-                  </form>
-                )}
-
-                {/* ------------------------------------------------------- */}
-                {/* STAGE 2: ENTER 6-DIGIT OTP & VERIFY                     */}
-                {/* ------------------------------------------------------- */}
-                {otpStep === 'verify' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between mb-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOtpStep('phone');
-                          setError(null);
-                        }}
-                        className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center space-x-1 cursor-pointer"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Edit Number</span>
-                      </button>
-                      <span className="text-xs font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">
-                        +91 {cleanMobile.slice(0, 2)}••• ••{cleanMobile.slice(-3)}
-                      </span>
-                    </div>
-
-                    <div className="text-center">
-                      <h3 className="text-base font-bold text-slate-900">
-                        Verify Mobile Number
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-1">
-                        Enter the 6-digit verification code sent to +91 {cleanMobile}
-                      </p>
-                    </div>
-
-                    {/* 6 Individual OTP Boxes */}
-                    <div className="flex items-center justify-center gap-2 sm:gap-2.5 my-3">
-                      {otpDigits.map((digit, idx) => (
-                        <input
-                          key={idx}
-                          ref={(el) => { otpInputRefs.current[idx] = el; }}
-                          type="tel"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={1}
-                          disabled={loading}
-                          value={digit}
-                          onChange={(e) => handleOtpBoxChange(idx, e.target.value)}
-                          onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                          className="w-10 h-12 sm:w-12 sm:h-14 text-center text-lg sm:text-xl font-bold font-mono text-slate-900 bg-slate-50 border-2 border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-600/20 transition-all shadow-2xs"
-                        />
-                      ))}
-                    </div>
-
-                    {/* Verify Button */}
-                    <button
-                      type="button"
-                      onClick={() => handleVerifyOtp()}
-                      disabled={loading || otpDigits.some(d => !d)}
-                      className="w-full py-3.5 px-4 bg-gradient-to-r from-blue-600 via-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 active:scale-[0.99] text-white text-sm font-bold rounded-xl shadow-lg shadow-blue-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {loading ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Verifying...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-4 h-4" />
-                          <span>Verify &amp; Sign In</span>
-                        </>
-                      )}
-                    </button>
-
-                    {/* Resend Timer & Action */}
-                    <div className="pt-2 text-center text-xs">
-                      {countdown > 0 ? (
-                        <p className="text-slate-500 font-medium">
-                          Didn&apos;t receive code? Resend in{' '}
-                          <span className="font-mono font-bold text-blue-600">
-                            {countdown}s
-                          </span>
-                        </p>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleResendOtp}
-                          disabled={loading}
-                          className="font-bold text-blue-600 hover:text-blue-800 cursor-pointer flex items-center justify-center space-x-1 mx-auto"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Resend OTP via SMS</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* ------------------------------------------------------- */}
-                {/* STAGE 3: NEW RETAILER QUICK ONBOARDING SCREEN           */}
-                {/* ------------------------------------------------------- */}
-                {otpStep === 'onboard' && (
-                  <div className="space-y-3.5 text-left">
-                    <div className="text-center pb-1">
-                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-1.5 font-bold">
-                        <Store className="w-5 h-5" />
-                      </div>
-                      <h3 className="text-base font-bold text-slate-900">
-                        Retail Store Profile
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Your mobile is verified! Add store info now or complete it in your profile anytime.
-                      </p>
-                    </div>
-
-                    {/* Verified Mobile Display */}
-                    <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs">
-                      <span className="text-emerald-800 font-medium">Verified Mobile:</span>
-                      <span className="font-mono font-bold text-emerald-900">+91 {cleanMobile}</span>
-                    </div>
-
-                    {/* Store Name */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Kirana / Retail Store Name
-                      </label>
-                      <input
-                        type="text"
-                        value={onboardStoreName}
-                        onChange={(e) => setOnboardStoreName(e.target.value)}
-                        placeholder="e.g. Jaljeere kirana store"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                      />
-                    </div>
-
-                    {/* Owner Name */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Proprietor / Owner Name
-                      </label>
-                      <input
-                        type="text"
-                        value={onboardOwnerName}
-                        onChange={(e) => setOnboardOwnerName(e.target.value)}
-                        placeholder="e.g. Ramesh Gupta"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                      />
-                    </div>
-
-                    {/* EMAIL ADDRESS: STRICTLY OPTIONAL AS EXPLICITLY REQUESTED */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block text-xs font-semibold text-slate-700">
-                          Email Address
-                        </label>
-                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/70 px-2 py-0.5 rounded-full">
-                          Optional
-                        </span>
-                      </div>
-                      <input
-                        type="email"
-                        value={onboardEmail}
-                        onChange={(e) => setOnboardEmail(e.target.value)}
-                        placeholder="Optional (leave blank if not available)"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                      />
-                      <span className="text-[10px] text-slate-400 mt-0.5 block">
-                        Email is not required. Your account is active with your mobile number.
-                      </span>
-                    </div>
-
-                    {/* Shop Address */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Shop Address
-                      </label>
-                      <input
-                        type="text"
-                        value={onboardAddress}
-                        onChange={(e) => setOnboardAddress(e.target.value)}
-                        placeholder="e.g. Main Market, Utraula, Balrampur"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                      />
-                    </div>
-
-                    {/* Action Buttons */}
-                    <div className="pt-2 space-y-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCompleteOnboarding(false)}
-                        disabled={loading}
-                        className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                      >
-                        {loading ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>Creating Store Profile...</span>
-                          </>
-                        ) : (
-                          <>
-                            <span>Save &amp; Open Store</span>
-                            <ArrowRight className="w-4 h-4" />
-                          </>
-                        )}
-                      </button>
-
-                      {/* SKIP AND COMPLETE IN PROFILE LATER (AS REQUESTED) */}
-                      <button
-                        type="button"
-                        onClick={() => handleCompleteOnboarding(true)}
-                        disabled={loading}
-                        className="w-full py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl border border-slate-200 transition-colors cursor-pointer"
-                      >
-                        Skip &amp; Complete in Profile Later
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-              </div>
-            )}
-
-            {/* ========================================================= */}
-            {/* 2. STAFF / ADMIN EMAIL & PASSWORD AUTHENTICATION          */}
-            {/* ========================================================= */}
-            {authMethod === 'password' && (
-              <form onSubmit={handleStaffSubmit} className="space-y-4 text-left">
-                <div className="mb-3">
-                  <h3 className="text-base font-bold text-slate-900">
-                    {staffMode === 'signin' ? 'Staff & Admin Sign In' : 'Reset Password'}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {staffMode === 'signin' 
-                      ? 'For distributor owners, sales representatives and accounts staff' 
-                      : 'Enter your registered email to receive recovery instructions'}
-                  </p>
-                </div>
-
+          {authTab === 'retailer' ? (
+            retailerMode === 'signin' ? (
+              <form onSubmit={handleRetailerSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Work Email Address <span className="text-rose-500">*</span>
+                  <label
+                    htmlFor="retailer-login-phone"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Mobile Number
                   </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Mail className="w-4 h-4" />
-                    </div>
+                  <div className="flex rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 overflow-hidden bg-white">
+                    <span className="px-3 py-2.5 bg-slate-50 border-r border-slate-200 text-xs font-semibold text-slate-600 flex items-center select-none">
+                      +91
+                    </span>
                     <input
-                      type="email"
+                      id="retailer-login-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="username"
+                      maxLength={10}
                       required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="admin@aryanagency.in"
-                      className="w-full pl-10 pr-3.5 py-2.5 sm:py-3 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-blue-600 focus:bg-white focus:ring-1 focus:ring-blue-600"
+                      disabled={loading}
+                      value={mobileNumber}
+                      onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      placeholder="10-digit mobile number"
+                      className="w-full px-3 py-2.5 text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                {staffMode === 'signin' && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-xs font-bold text-slate-700">
-                        Password <span className="text-rose-500">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStaffMode('forgot');
-                          setError(null);
-                        }}
-                        className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
-                      >
-                        Forgot Password?
-                      </button>
+                <div>
+                  <label
+                    htmlFor="retailer-login-password"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Password
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <Lock className="w-4 h-4" />
                     </div>
-
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                        <Lock className="w-4 h-4" />
-                      </div>
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full pl-10 pr-10 py-2.5 sm:py-3 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-blue-600 focus:bg-white focus:ring-1 focus:ring-blue-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
+                    <input
+                      id="retailer-login-password"
+                      type={showRetailerPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      disabled={loading}
+                      value={retailerPassword}
+                      onChange={(e) => setRetailerPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full pl-9 pr-10 py-2.5 text-sm border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showRetailerPassword ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowRetailerPassword(!showRetailerPassword)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showRetailerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
-                )}
+                </div>
 
                 <button
+                  id="retailer-login-submit"
                   type="submit"
-                  disabled={loading}
-                  className="w-full py-3.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  disabled={loading || cleanMobile.length !== 10 || !retailerPassword}
+                  className="w-full py-3 px-4 bg-[#0B1E3F] hover:bg-[#132f5f] text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   {loading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Authenticating...</span>
+                      <span>Signing in...</span>
                     </>
                   ) : (
                     <>
                       <LogIn className="w-4 h-4" />
-                      <span>{staffMode === 'signin' ? 'Sign In as Staff / Admin' : 'Send Recovery Link'}</span>
+                      <span>Sign In</span>
                     </>
                   )}
                 </button>
 
-                {staffMode === 'forgot' && (
-                  <div className="text-center pt-2">
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <button
+                    id="retailer-open-signup"
+                    type="button"
+                    onClick={() => {
+                      setRetailerMode('signup');
+                      setError(null);
+                      setSuccess(null);
+                    }}
+                    className="w-full py-2.5 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <UserPlus className="w-4 h-4 text-amber-700" />
+                    <span>New Retailer? Create Account (KYC)</span>
+                  </button>
+                  <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+                    Forgot password? Contact Apna Store admin to reset your password.
+                  </p>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleRetailerRegister} className="space-y-3">
+                <div className="flex items-center justify-between pb-1">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">New Retailer Onboarding</h2>
+                    <p className="text-[11px] text-slate-500">Fill shop details for KYC approval</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetailerMode('signin');
+                      setError(null);
+                      setSuccess(null);
+                    }}
+                    className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Sign In</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label htmlFor="reg-store-name" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Store / Shop Name *
+                  </label>
+                  <div className="relative">
+                    <Store className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="reg-store-name"
+                      type="text"
+                      required
+                      disabled={loading}
+                      value={regStoreName}
+                      onChange={(e) => setRegStoreName(e.target.value)}
+                      placeholder="e.g. Gupta General Store"
+                      className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="reg-owner-name" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Owner / Proprietor Name *
+                  </label>
+                  <input
+                    id="reg-owner-name"
+                    type="text"
+                    required
+                    disabled={loading}
+                    value={regOwnerName}
+                    onChange={(e) => setRegOwnerName(e.target.value)}
+                    placeholder="Full name"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="reg-phone" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Mobile Number * <span className="text-slate-400 font-normal">(Your login ID)</span>
+                  </label>
+                  <div className="flex rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 overflow-hidden bg-white">
+                    <span className="px-2.5 py-2 bg-slate-50 border-r border-slate-200 text-xs font-semibold text-slate-600 flex items-center select-none">
+                      +91
+                    </span>
+                    <input
+                      id="reg-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      required
+                      disabled={loading}
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      placeholder="10-digit mobile number"
+                      className="w-full px-3 py-2 text-sm font-medium focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="reg-address" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Full Shop Address *
+                  </label>
+                  <div className="relative">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                    <textarea
+                      id="reg-address"
+                      rows={2}
+                      required
+                      disabled={loading}
+                      value={regAddress}
+                      onChange={(e) => setRegAddress(e.target.value)}
+                      placeholder="Shop no., street, landmark, town"
+                      className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 resize-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="reg-area" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Area / City
+                    </label>
+                    <input
+                      id="reg-area"
+                      type="text"
+                      disabled={loading}
+                      value={regArea}
+                      onChange={(e) => setRegArea(e.target.value)}
+                      placeholder="e.g. Utraula"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reg-gstin" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      GSTIN <span className="text-slate-400 font-normal">(Opt.)</span>
+                    </label>
+                    <div className="relative">
+                      <FileText className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="reg-gstin"
+                        type="text"
+                        disabled={loading}
+                        value={regGstin}
+                        onChange={(e) => setRegGstin(e.target.value.toUpperCase())}
+                        placeholder="Optional"
+                        className="w-full pl-7 pr-2.5 py-2 text-xs uppercase border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="reg-email" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Email <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    id="reg-email"
+                    type="email"
+                    disabled={loading}
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    placeholder="shop@example.com"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="reg-password" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="reg-password"
+                        type={showRegPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={6}
+                        disabled={loading}
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        placeholder="Min 6 chars"
+                        className="w-full pl-3 pr-8 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                        onClick={() => setShowRegPassword(!showRegPassword)}
+                        className="absolute inset-y-0 right-0 pr-2 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="reg-confirm-password" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Confirm *
+                    </label>
+                    <input
+                      id="reg-confirm-password"
+                      type={showRegPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      disabled={loading}
+                      value={regConfirmPassword}
+                      onChange={(e) => setRegConfirmPassword(e.target.value)}
+                      placeholder="Re-enter"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-[11px] text-amber-900 flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-snug">
+                    After submitting, your account will show <strong>Pending KYC</strong> until Admin approves your shop details.
+                  </p>
+                </div>
+
+                <button
+                  id="retailer-register-submit"
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 px-4 bg-[#0B1E3F] hover:bg-[#132f5f] text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Submitting KYC...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-4 h-4" />
+                      <span>Submit &amp; Register for KYC</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRetailerMode('signin');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className="w-full py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Already registered? Sign In
+                </button>
+              </form>
+            )
+          ) : (
+            <form onSubmit={handleStaffSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="staff-login-email"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Work Email
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Mail className="w-4 h-4" />
+                  </div>
+                  <input
+                    id="staff-login-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    disabled={loading}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@aryanagency.in"
+                    className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </div>
+              </div>
+
+              {staffMode === 'signin' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="staff-login-password"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Password
+                    </label>
                     <button
                       type="button"
-                      onClick={() => setStaffMode('signin')}
-                      className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+                      onClick={() => {
+                        setStaffMode('forgot');
+                        setError(null);
+                        setSuccess(null);
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
                     >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>Back to Password Login</span>
+                      Forgot password?
                     </button>
                   </div>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <Lock className="w-4 h-4" />
+                    </div>
+                    <input
+                      id="staff-login-password"
+                      type={showStaffPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      disabled={loading}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full pl-9 pr-10 py-2.5 text-sm border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showStaffPassword ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowStaffPassword(!showStaffPassword)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showStaffPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <button
+                id="staff-login-submit"
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 px-4 bg-[#0B1E3F] hover:bg-[#132f5f] text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{staffMode === 'forgot' ? 'Sending...' : 'Signing in...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-4 h-4" />
+                    <span>{staffMode === 'forgot' ? 'Send Reset Link' : 'Sign In'}</span>
+                  </>
                 )}
-              </form>
-            )}
+              </button>
 
-            {/* Helpline Bar */}
-            <div className="mt-5 pt-3.5 border-t border-slate-150 text-center text-xs text-slate-500">
-              <span>Customer Care / Helpline: </span>
-              <a href="tel:+919140529661" className="font-bold text-blue-600 hover:underline">
-                +91 9140529661
-              </a>
-            </div>
+              {staffMode === 'forgot' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStaffMode('signin');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className="w-full py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Sign In</span>
+                </button>
+              )}
+            </form>
+          )}
+        </div>
 
+        {/* Quiet Support Helpline & Attribution */}
+        <div className="mt-5 text-center space-y-1">
+          <div className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+            <Phone className="w-3.5 h-3.5 text-slate-400" />
+            <span>Helpline:</span>
+            <a href="tel:+919140529661" className="font-semibold text-slate-700 hover:text-blue-700">
+              +91 9140529661
+            </a>
           </div>
-
-          {/* Bottom Enterprise Credit Line */}
-          <div className="mt-4 text-center text-[11px] text-slate-400">
-            © Aryan Agency • FMCG Wholesale Distribution Suite, Utraula &amp; Balrampur
-          </div>
-
-        </section>
-
+          <p className="text-[10.5px] text-slate-400">Powered by Aryan Agency</p>
+        </div>
       </div>
-
-      {/* App Download Modal */}
-      <AppDownloadModal 
-        isOpen={isDownloadModalOpen} 
-        onClose={() => setIsDownloadModalOpen(false)} 
-      />
-
     </div>
   );
 };

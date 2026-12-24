@@ -98,6 +98,9 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
   if (!headers.has('Accept')) {
     headers.set('Accept', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   if (activeToken) {
     headers.set('Authorization', `Bearer ${activeToken}`);
   }
@@ -253,6 +256,54 @@ async function safeMutationFetch<T>(url: string, options: RequestInit = {}, fall
   }
 }
 
+/**
+ * Auth-specific POST helper that returns structured { success: false, error }
+ * on expected credential/validation errors (400/401/403/429) without spamming console.error.
+ */
+async function safeAuthPost<T extends { success: boolean; error?: string }>(
+  url: string,
+  body: Record<string, any>
+): Promise<T> {
+  try {
+    const res = await authFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const text = await res.text();
+    const trimmed = text.trim();
+
+    if (trimmed.startsWith('<') || trimmed.toLowerCase().startsWith('<!doctype html>')) {
+      return {
+        success: false,
+        error: 'Unable to reach the login server right now. Please try again.'
+      } as T;
+    }
+
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      return {
+        ...(parsed && typeof parsed === 'object' ? parsed : {}),
+        success: false,
+        error: parsed?.error || `Request failed (${res.status}). Please try again.`
+      } as T;
+    }
+
+    return (parsed || { success: true }) as T;
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Network error. Please check your connection and try again.'
+    } as T;
+  }
+}
+
 export const api = {
   // Database status checker
   async checkDatabaseStatus() {
@@ -385,24 +436,120 @@ export const api = {
     return res;
   },
 
-  // Phone OTP Authentication
-  async sendOtp(phone: string): Promise<{ success: boolean; message?: string; phone: string; error?: string }> {
-    return safeMutationFetch('/api/auth/otp/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone })
+  // Retailer Mobile + Password Authentication
+  async loginRetailerWithPassword(phone: string, password: string): Promise<{
+    success: boolean;
+    user?: User;
+    retailer?: Retailer;
+    token?: string;
+    code?: string;
+    error?: string;
+  }> {
+    return safeAuthPost('/api/auth/retailer-login', { phone, password });
+  },
+
+  async registerRetailerWithPassword(payload: {
+    storeName: string;
+    ownerName: string;
+    phone: string;
+    address: string;
+    area?: string;
+    email?: string;
+    gstin?: string;
+    panNumber?: string;
+    password: string;
+  }): Promise<{
+    success: boolean;
+    user?: User;
+    retailer?: Retailer;
+    token?: string;
+    error?: string;
+  }> {
+    return safeAuthPost('/api/auth/retailer-register', payload);
+  },
+
+  async restoreServerSession(): Promise<{
+    success: boolean;
+    user?: User;
+    retailer?: Retailer;
+    token?: string;
+  } | null> {
+    try {
+      const res = await authFetch('/api/auth/session', { method: 'GET' });
+      if (!res.ok) return null;
+      const text = await res.text();
+      if (!text || text.trim().startsWith('<')) return null;
+      const parsed = JSON.parse(text);
+      return parsed?.success && parsed?.user ? parsed : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async logoutServerSession(): Promise<void> {
+    try {
+      await authFetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{
+    success: boolean;
+    message?: string;
+    error?: string;
+  }> {
+    return safeAuthPost('/api/auth/change-password', { currentPassword, newPassword });
+  },
+
+  async getRetailerCredentialsStatus(): Promise<{
+    success: boolean;
+    statusMap: Record<string, {
+      hasLogin: boolean;
+      mappedPhone?: string;
+      mappedUserId?: string;
+      updatedAt?: string;
+      updatedBy?: string;
+    }>;
+  }> {
+    return safeJsonFetch('/api/admin/retailers/credentials-status', {}, {
+      success: false,
+      statusMap: {}
     });
   },
 
-  async verifyOtp(phone: string, token: string): Promise<{ success: boolean; isNewUser?: boolean; user?: User; retailer?: any; phone?: string; error?: string }> {
-    return safeMutationFetch('/api/auth/otp/verify', {
+  async setRetailerCredentials(
+    retailerId: string,
+    payload: { phone: string; password: string }
+  ): Promise<{
+    success: boolean;
+    retailer?: Retailer;
+    user?: User;
+    message?: string;
+    error?: string;
+  }> {
+    return safeMutationFetch(`/api/admin/retailers/${encodeURIComponent(retailerId)}/credentials`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone, token })
+      body: JSON.stringify(payload)
     });
   },
 
-  async registerRetailerWithOtp(payload: {
+  // Deprecated OTP endpoints (disabled on server; kept as guards for backwards compatibility)
+  async sendOtp(_phone: string): Promise<{ success: boolean; message?: string; phone: string; error?: string }> {
+    return {
+      success: false,
+      phone: '',
+      error: 'OTP login is disabled. Please sign in with your mobile number and password.'
+    };
+  },
+
+  async verifyOtp(_phone: string, _token: string): Promise<{ success: boolean; isNewUser?: boolean; user?: User; retailer?: any; phone?: string; error?: string }> {
+    return {
+      success: false,
+      error: 'OTP login is disabled. Please sign in with your mobile number and password.'
+    };
+  },
+
+  async registerRetailerWithOtp(_payload: {
     phone: string;
     storeName?: string;
     ownerName?: string;
@@ -415,11 +562,10 @@ export const api = {
     lat?: number;
     lng?: number;
   }): Promise<{ success: boolean; user?: User; retailer?: any; error?: string }> {
-    return safeMutationFetch('/api/auth/otp/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    return {
+      success: false,
+      error: 'OTP registration is disabled. Contact Aryan Agency admin to create your login.'
+    };
   },
 
   async getIpLocation(): Promise<{ success: boolean; data: { lat: number; lng: number; city: string; state: string; postal: string; country: string; source: string } }> {
@@ -1215,13 +1361,9 @@ export const api = {
   },
 
   async loginWithEmail(email: string, password: string): Promise<{ success: boolean; user?: User; token?: string; error?: string }> {
-    return safeMutationFetch<{ success: boolean; user?: User; token?: string; error?: string }>(
+    return safeAuthPost<{ success: boolean; user?: User; token?: string; error?: string }>(
       '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      }
+      { email, password }
     );
   },
 

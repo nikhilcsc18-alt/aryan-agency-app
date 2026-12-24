@@ -10,7 +10,7 @@ interface AryanAgencyLogoProps {
 }
 
 export const APNA_STORE_LOGO_URL =
-  '/assets/aistudio/file_00000000742481fd96065fa6f1bdbd6d_db49b215.png';
+  '/assets/aistudio/apna_store_aap_logo_931c7c3f.jpeg';
 
 /**
  * Official Apna Store / Aryan Agency Icon Logo

@@ -185,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({
       )}
 
       {/* UPI Connect Quick Action in Dropdown */}
-      {onOpenUpiConnect && (
+      {!isRetailer && onOpenUpiConnect && (
         <div className="px-3 py-1">
           <button
             onClick={() => {
@@ -208,21 +208,23 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Account Actions */}
       <div className="border-t border-slate-100 mt-2 pt-2 px-3 space-y-1">
         {/* App Download Action */}
-        <button
-          onClick={() => {
-            setShowRoleDropdown(false);
-            setIsDownloadOpen(true);
-          }}
-          className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer font-medium"
-        >
-          <div className="flex items-center space-x-2">
-            <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Download Android App</span>
-          </div>
-          <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
-            APK
-          </span>
-        </button>
+        {!isRetailer && (
+          <button
+            onClick={() => {
+              setShowRoleDropdown(false);
+              setIsDownloadOpen(true);
+            }}
+            className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer font-medium"
+          >
+            <div className="flex items-center space-x-2">
+              <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Download Android App</span>
+            </div>
+            <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
+              APK
+            </span>
+          </button>
+        )}
 
         {onOpenAccount && (
           <button
@@ -237,16 +239,18 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        <button
-          onClick={() => {
-            setShowRoleDropdown(false);
-            openAuthModal();
-          }}
-          className="w-full flex items-center justify-center space-x-1.5 text-xs text-blue-600 hover:text-blue-700 py-1.5 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-        >
-          <KeyRound className="w-3.5 h-3.5" />
-          <span>Switch Account / Sign In</span>
-        </button>
+        {!isRetailer && (
+          <button
+            onClick={() => {
+              setShowRoleDropdown(false);
+              openAuthModal();
+            }}
+            className="w-full flex items-center justify-center space-x-1.5 text-xs text-blue-600 hover:text-blue-700 py-1.5 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Switch Account / Sign In</span>
+          </button>
+        )}
 
         <button
           onClick={() => {
@@ -289,8 +293,8 @@ export const Header: React.FC<HeaderProps> = ({
             />
           </div>
 
-          {/* Desktop Search Bar */}
-          {onSearchChange && (
+          {/* Desktop Search Bar (Hidden for clean Retailer header) */}
+          {!isRetailer && onSearchChange && (
             <div className="flex-1 max-w-md mx-6">
               <div className="relative">
                 <Search className="w-4 h-4 text-blue-300 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -316,35 +320,39 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Action Tools & Role Switcher */}
           <div className="flex items-center space-x-2.5 sm:space-x-3">
-            {/* Supabase Auth Key Button */}
-            <button
-              id="header-supabase-auth-btn"
-              onClick={openAuthModal}
-              className="inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-slate-200 border border-blue-800/80 shadow-xs transition-colors cursor-pointer"
-              title="Supabase Authentication & Role Manager"
-            >
-              <KeyRound className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
-              <span className="hidden lg:inline">{isAuthenticatedWithSupabase ? 'Supabase Auth' : 'Auth Login'}</span>
-            </button>
-
-            {/* Notification Bell */}
-            <div className="relative">
+            {/* Supabase Auth Key Button (Hidden for retailers) */}
+            {!isRetailer && (
               <button
-                id="header-notifications-btn"
-                type="button"
-                onClick={onOpenNotifications}
-                className="relative p-2 rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-white border border-blue-800/80 transition-colors cursor-pointer"
-                title="View Notifications & Alerts"
-                aria-label="View Notifications"
+                id="header-supabase-auth-btn"
+                onClick={openAuthModal}
+                className="inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-slate-200 border border-blue-800/80 shadow-xs transition-colors cursor-pointer"
+                title="Supabase Authentication & Role Manager"
               >
-                <Bell className="w-4 h-4 text-blue-200" />
-                {notificationCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center ring-2 ring-[#0B1E3F]">
-                    {notificationCount}
-                  </span>
-                )}
+                <KeyRound className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
+                <span className="hidden lg:inline">{isAuthenticatedWithSupabase ? 'Supabase Auth' : 'Auth Login'}</span>
               </button>
-            </div>
+            )}
+
+            {/* Notification Bell (Hidden for retailers) */}
+            {!isRetailer && (
+              <div className="relative">
+                <button
+                  id="header-notifications-btn"
+                  type="button"
+                  onClick={onOpenNotifications}
+                  className="relative p-2 rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-white border border-blue-800/80 transition-colors cursor-pointer"
+                  title="View Notifications & Alerts"
+                  aria-label="View Notifications"
+                >
+                  <Bell className="w-4 h-4 text-blue-200" />
+                  {notificationCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center ring-2 ring-[#0B1E3F]">
+                      {notificationCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* Shopping Cart Button */}
             {onOpenCart && (
@@ -365,18 +373,20 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* Download App (APK) Button */}
-            <button
-              id="header-download-app-btn"
-              onClick={() => setIsDownloadOpen(true)}
-              className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-950/70 hover:bg-emerald-900/90 text-emerald-300 border border-emerald-600/60 shadow-xs transition-colors cursor-pointer"
-              title="Download Aryan Agency Android App (APK)"
-            >
-              <Download className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
-              <span className="hidden sm:inline">Download App</span>
-            </button>
+            {!isRetailer && (
+              <button
+                id="header-download-app-btn"
+                onClick={() => setIsDownloadOpen(true)}
+                className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-950/70 hover:bg-emerald-900/90 text-emerald-300 border border-emerald-600/60 shadow-xs transition-colors cursor-pointer"
+                title="Download Aryan Agency Android App (APK)"
+              >
+                <Download className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
+                <span className="hidden sm:inline">Download App</span>
+              </button>
+            )}
 
             {/* Barcode Scanner Button (Desktop) */}
-            {onOpenBarcodeScanner && (
+            {!isRetailer && onOpenBarcodeScanner && (
               <button
                 id="header-desktop-scan-btn"
                 onClick={() => onOpenBarcodeScanner && onOpenBarcodeScanner()}
@@ -389,7 +399,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* UPI Connect Button (Desktop) */}
-            {onOpenUpiConnect && (
+            {!isRetailer && onOpenUpiConnect && (
               <button
                 id="header-desktop-upi-btn"
                 onClick={() => onOpenUpiConnect && onOpenUpiConnect()}
@@ -403,15 +413,17 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* AI Copilot Button */}
-            <button
-              id="ai-copilot-btn"
-              onClick={() => onOpenAICopilot && onOpenAICopilot()}
-              className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-slate-200 border border-blue-800/80 shadow-xs transition-colors cursor-pointer"
-              title="AI FMCG Demand & Order Assistant"
-            >
-              <Sparkles className="w-3.5 h-3.5 mr-1.5 text-blue-400" />
-              <span>Aryan AI</span>
-            </button>
+            {!isRetailer && (
+              <button
+                id="ai-copilot-btn"
+                onClick={() => onOpenAICopilot && onOpenAICopilot()}
+                className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg bg-[#13284c] hover:bg-[#1a3666] text-slate-200 border border-blue-800/80 shadow-xs transition-colors cursor-pointer"
+                title="AI FMCG Demand & Order Assistant"
+              >
+                <Sparkles className="w-3.5 h-3.5 mr-1.5 text-blue-400" />
+                <span>Aryan AI</span>
+              </button>
+            )}
 
             {/* Quick Order Punch Button - Salesman and Admin only */}
             {!isRetailer && (isSalesman || isAdmin) && (
@@ -489,10 +501,28 @@ export const Header: React.FC<HeaderProps> = ({
               />
             </div>
 
-            {/* Right: Notifications, UPI, Profile */}
+            {/* Right: Mobile actions */}
             <div className="flex items-center space-x-1.5 shrink-0">
-              {/* UPI Connect Button (Mobile) */}
-              {onOpenUpiConnect && (
+              {/* Cart button on mobile for retailers */}
+              {isRetailer && onOpenCart && (
+                <button
+                  id="mobile-header-cart-btn"
+                  type="button"
+                  onClick={onOpenCart}
+                  className="relative h-9 px-2.5 rounded-lg bg-[#13284c] border border-blue-800/80 flex items-center space-x-1 text-white active:scale-95 transition-transform cursor-pointer"
+                  title="Order Cart"
+                >
+                  <ShoppingCart className="w-4 h-4 text-amber-400" />
+                  {cartItemCount > 0 && (
+                    <span className="min-w-4 h-4 px-1 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] flex items-center justify-center">
+                      {cartItemCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {/* UPI Connect Button (Mobile - hidden for retailers) */}
+              {!isRetailer && onOpenUpiConnect && (
                 <button
                   id="mobile-header-upi-btn"
                   type="button"
@@ -505,35 +535,36 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               )}
 
-              {/* Notification Icon */}
-              <button
-                id="mobile-header-notification-btn"
-                type="button"
-                onClick={() => onOpenNotifications && onOpenNotifications()}
-                className="relative w-9 h-9 rounded-lg bg-[#13284c] border border-blue-800/80 flex items-center justify-center text-white active:scale-95 transition-transform cursor-pointer"
-                title="View Notifications & Alerts"
-                aria-label="View Notifications"
-              >
-                <Bell className="w-4 h-4 text-blue-200" />
-                {notificationCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center ring-2 ring-[#0B1E3F]">
-                    {notificationCount}
-                  </span>
-                )}
-              </button>
+              {/* Notification Icon (hidden for retailers) */}
+              {!isRetailer && (
+                <button
+                  id="mobile-header-notification-btn"
+                  type="button"
+                  onClick={() => onOpenNotifications && onOpenNotifications()}
+                  className="relative w-9 h-9 rounded-lg bg-[#13284c] border border-blue-800/80 flex items-center justify-center text-white active:scale-95 transition-transform cursor-pointer"
+                  title="View Notifications & Alerts"
+                  aria-label="View Notifications"
+                >
+                  <Bell className="w-4 h-4 text-blue-200" />
+                  {notificationCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center ring-2 ring-[#0B1E3F]">
+                      {notificationCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {/* User Profile / Account Trigger */}
               <div className="relative">
                 <button
                   id="mobile-header-profile-btn"
                   onClick={() => setShowRoleDropdown(!showRoleDropdown)}
-                  className="w-9 h-9 rounded-lg bg-[#13284c] border border-blue-800/80 flex items-center justify-center text-white active:scale-95 transition-transform relative"
-                  title="Profile & Roles"
+                  className="w-9 h-9 rounded-lg bg-[#13284c] border border-blue-800/80 flex items-center justify-center text-white active:scale-95 transition-transform relative cursor-pointer"
+                  title="Profile & Account"
                 >
                   <div className="w-6 h-6 rounded-full bg-[#1A73E8] flex items-center justify-center text-[10px] font-bold">
                     {currentUser?.name ? currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2) : 'AA'}
                   </div>
-                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-[#0B1E3F]" />
                 </button>
 
                 {/* Mobile Dropdown Popup */}
@@ -542,8 +573,8 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* Mobile Search Bar - Directly visible with Barcode Scan Button next to it */}
-          {onSearchChange && (
+          {/* Mobile Search Bar - Hidden on clean Retailer view */}
+          {!isRetailer && onSearchChange && (
             <div className="pt-0.5 flex items-center gap-1.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-blue-300 absolute left-3 top-1/2 -translate-y-1/2" />

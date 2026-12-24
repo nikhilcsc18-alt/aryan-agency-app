@@ -1647,7 +1647,7 @@ export const RetailerVerificationDashboard: React.FC<RetailerVerificationDashboa
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                      Mobile Number (OTP Verification) <span className="text-rose-500">*</span>
+                      Mobile Number (Login ID) <span className="text-rose-500">*</span>
                     </label>
                     <input
                       type="text"

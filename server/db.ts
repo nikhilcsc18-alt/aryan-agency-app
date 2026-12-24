@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { 
   Product, 
   Retailer, 
@@ -77,11 +78,43 @@ export interface AppVersionConfig {
 }
 
 export interface StoredCredential {
-  passwordHash?: string;
-  plainPassword?: string;
+  passwordHash: string;
   userId: string;
   role: string;
+  phone?: string;
+  email?: string;
   updatedAt: string;
+  updatedBy?: string;
+}
+
+const SCRYPT_KEY_LENGTH = 64;
+
+export function normalizeIndianPhoneDigits(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+export function hashPassword(plainPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plainPassword, salt, SCRYPT_KEY_LENGTH).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPasswordHash(plainPassword: string, storedHash?: string): boolean {
+  if (!plainPassword || !storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(plainPassword, salt, SCRYPT_KEY_LENGTH);
+    const expected = Buffer.from(hashHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 export interface DatabaseSchema {
@@ -912,6 +945,31 @@ class Database {
             updatedBy: 'Admin'
           };
           modified = true;
+        }
+
+        // Security migration: convert any legacy plainPassword entries to scrypt passwordHash and erase plain-text
+        if (!parsed.userCredentials || typeof parsed.userCredentials !== 'object') {
+          parsed.userCredentials = {};
+          modified = true;
+        } else {
+          let migratedCount = 0;
+          for (const key of Object.keys(parsed.userCredentials)) {
+            const cred = parsed.userCredentials[key];
+            if (cred && typeof cred === 'object') {
+              if (cred.plainPassword) {
+                if (!cred.passwordHash) {
+                  cred.passwordHash = hashPassword(String(cred.plainPassword));
+                }
+                delete cred.plainPassword;
+                cred.updatedAt = cred.updatedAt || new Date().toISOString();
+                migratedCount += 1;
+                modified = true;
+              }
+            }
+          }
+          if (migratedCount > 0) {
+            console.log(`[Security Migration] Upgraded ${migratedCount} credential(s) to salted scrypt password hashes and removed plain-text storage.`);
+          }
         }
 
         if (modified) {
@@ -1961,20 +2019,468 @@ class Database {
   }
 
   // ==========================================
-  // User Credentials & Password Auth
+  // User Credentials & Secure Password Auth (scrypt)
   // ==========================================
-  public setUserCredentials(email: string, plainPassword: string, userId: string, role: string) {
+  public setUserCredentials(
+    identifier: string,
+    plainPassword: string,
+    userId: string,
+    role: string,
+    opts?: { phone?: string; email?: string; updatedBy?: string }
+  ) {
     if (!this.data.userCredentials) {
       this.data.userCredentials = {};
     }
-    const cleanEmail = email.trim().toLowerCase();
-    this.data.userCredentials[cleanEmail] = {
-      plainPassword,
+    const cleanKey = identifier.trim().toLowerCase();
+    const passwordHash = hashPassword(plainPassword);
+    const now = new Date().toISOString();
+    const record: StoredCredential = {
+      passwordHash,
       userId,
       role,
-      updatedAt: new Date().toISOString()
+      phone: opts?.phone,
+      email: opts?.email,
+      updatedAt: now,
+      updatedBy: opts?.updatedBy
     };
+    this.data.userCredentials[cleanKey] = record;
+
+    // Also index by normalized 10-digit phone when provided so mobile login resolves cleanly
+    const phoneDigits = normalizeIndianPhoneDigits(opts?.phone);
+    if (phoneDigits.length === 10) {
+      this.data.userCredentials[`phone:${phoneDigits}`] = { ...record };
+    }
     this.saveData(this.data);
+  }
+
+  public setRetailerLoginCredentials(
+    retailerId: string,
+    phoneInput: string,
+    plainPassword: string,
+    adminActor?: string
+  ): { success: boolean; user?: User; retailer?: Retailer; error?: string } {
+    const retailer = this.getRetailerById(retailerId);
+    if (!retailer) {
+      return { success: false, error: 'Retailer account not found.' };
+    }
+
+    const digits = normalizeIndianPhoneDigits(phoneInput || retailer.phone);
+    if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
+      return { success: false, error: 'Please provide a valid 10-digit mobile number.' };
+    }
+    if (!plainPassword || plainPassword.length < 6) {
+      return { success: false, error: 'Password must be at least 6 characters long.' };
+    }
+
+    // Ensure no OTHER retailer account is already mapped to this mobile number
+    const duplicateRetailer = (this.data.retailers || []).find(r =>
+      r.id !== retailer.id && normalizeIndianPhoneDigits(r.phone) === digits
+    );
+    if (duplicateRetailer) {
+      return {
+        success: false,
+        error: `Mobile number ${digits} is already linked to "${duplicateRetailer.storeName}".`
+      };
+    }
+
+    const formattedPhone = `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    const prevDigits = normalizeIndianPhoneDigits(retailer.phone);
+
+    // Update retailer phone if admin updated it
+    if (prevDigits !== digits) {
+      retailer.phone = formattedPhone;
+      this.saveRetailer(retailer);
+    }
+
+    // Find existing linked retailer User record (preserving existing ID & data relationships)
+    let user = (this.data.users || []).find(u =>
+      u.role === 'retailer' && (
+        u.retailerId === retailer.id ||
+        normalizeIndianPhoneDigits(u.phone) === digits ||
+        (prevDigits && normalizeIndianPhoneDigits(u.phone) === prevDigits)
+      )
+    );
+
+    if (!user) {
+      // Fallback: check if any user matches retailerId
+      user = (this.data.users || []).find(u => u.retailerId === retailer.id);
+    }
+
+    if (user) {
+      // Preserve existing user ID & role unless non-admin
+      if (user.role === 'retailer') {
+        user.phone = formattedPhone;
+        user.retailerId = retailer.id;
+        user.businessName = retailer.storeName;
+        if (!user.name) user.name = retailer.ownerName || retailer.storeName;
+        this.saveUser(user);
+      }
+    } else {
+      const cleanEmail = (retailer.email && retailer.email.includes('@'))
+        ? retailer.email.trim().toLowerCase()
+        : `retailer.${digits}@aryanagency.in`;
+      user = {
+        id: `usr_ret_${retailer.id.replace(/^ret_/, '').slice(-12)}_${Date.now().toString(36).slice(-4)}`,
+        name: retailer.ownerName || retailer.storeName,
+        email: cleanEmail,
+        phone: formattedPhone,
+        role: 'retailer',
+        retailerId: retailer.id,
+        businessName: retailer.storeName,
+        address: retailer.address,
+        status: retailer.status === 'inactive' ? 'inactive' : 'active',
+        verificationStatus: retailer.verificationStatus || 'verified'
+      };
+      this.saveUser(user);
+    }
+
+    if (!this.data.userCredentials) {
+      this.data.userCredentials = {};
+    }
+
+    // Clean old phone credential alias if admin changed the retailer's mobile number
+    if (prevDigits && prevDigits !== digits && this.data.userCredentials[`phone:${prevDigits}`]?.userId === user.id) {
+      delete this.data.userCredentials[`phone:${prevDigits}`];
+    }
+
+    const passwordHash = hashPassword(plainPassword);
+    const now = new Date().toISOString();
+    const record: StoredCredential = {
+      passwordHash,
+      userId: user.id,
+      role: user.role,
+      phone: formattedPhone,
+      email: user.email,
+      updatedAt: now,
+      updatedBy: adminActor || 'Admin'
+    };
+
+    this.data.userCredentials[`phone:${digits}`] = record;
+    if (user.email) {
+      this.data.userCredentials[user.email.trim().toLowerCase()] = { ...record };
+    }
+    this.saveData(this.data);
+
+    return { success: true, user, retailer };
+  }
+
+  public getRetailerCredentialsStatusMap(): Record<string, {
+    hasLogin: boolean;
+    mappedPhone: string;
+    mappedUserId: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  }> {
+    const map: Record<string, {
+      hasLogin: boolean;
+      mappedPhone: string;
+      mappedUserId: string | null;
+      updatedAt: string | null;
+      updatedBy: string | null;
+    }> = {};
+    const creds = this.data.userCredentials || {};
+    const users = this.data.users || [];
+
+    for (const r of this.data.retailers || []) {
+      const digits = normalizeIndianPhoneDigits(r.phone);
+      const user = users.find(u =>
+        u.role === 'retailer' && (u.retailerId === r.id || (digits && normalizeIndianPhoneDigits(u.phone) === digits))
+      ) || users.find(u => u.retailerId === r.id);
+
+      const byPhone = digits ? creds[`phone:${digits}`] : undefined;
+      const byEmail = user?.email ? creds[user.email.trim().toLowerCase()] : undefined;
+      const cred = byPhone?.passwordHash ? byPhone : (byEmail?.passwordHash ? byEmail : undefined);
+
+      map[r.id] = {
+        hasLogin: Boolean(cred?.passwordHash),
+        mappedPhone: digits,
+        mappedUserId: user?.id || null,
+        updatedAt: cred?.updatedAt || null,
+        updatedBy: cred?.updatedBy || null
+      };
+    }
+    return map;
+  }
+
+  public hasAnyAdminPasswordHash(): boolean {
+    const creds = this.data.userCredentials || {};
+    const adminIds = new Set((this.data.users || []).filter(u => u.role === 'admin').map(u => u.id));
+    return Object.values(creds).some(c => c && c.passwordHash && (c.role === 'admin' || adminIds.has(c.userId)));
+  }
+
+  public verifyRetailerCredentialsByPhone(
+    phoneInput: string,
+    pass: string
+  ): { isValid: boolean; user?: User; retailer?: Retailer; error?: string } {
+    const digits = normalizeIndianPhoneDigits(phoneInput);
+    if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
+      return { isValid: false, error: 'Please enter a valid 10-digit mobile number.' };
+    }
+    if (!pass || typeof pass !== 'string') {
+      return { isValid: false, error: 'Please enter your password.' };
+    }
+
+    const retailer = (this.data.retailers || []).find(r => normalizeIndianPhoneDigits(r.phone) === digits);
+    let user = (this.data.users || []).find(u =>
+      u.role === 'retailer' && (
+        (retailer && u.retailerId === retailer.id) ||
+        normalizeIndianPhoneDigits(u.phone) === digits
+      )
+    );
+
+    if (!user && !retailer) {
+      return { isValid: false, error: 'Invalid mobile number or password.' };
+    }
+
+    // Check hashed credential strictly (no plain-text, no default/master password fallback!)
+    const creds = this.data.userCredentials || {};
+    const cred =
+      creds[`phone:${digits}`] ||
+      (user?.email ? creds[user.email.trim().toLowerCase()] : undefined) ||
+      (retailer?.email ? creds[retailer.email.trim().toLowerCase()] : undefined) ||
+      Object.values(creds).find(c =>
+        c &&
+        c.passwordHash &&
+        ((user && c.userId === user.id) || (c.role === 'retailer' && normalizeIndianPhoneDigits(c.phone) === digits))
+      );
+
+    if (!cred || !cred.passwordHash) {
+      return {
+        isValid: false,
+        error: 'Login password is not set for this mobile number yet. Please ask Aryan Agency admin to set your password.'
+      };
+    }
+
+    const match = verifyPasswordHash(pass, cred.passwordHash);
+    if (!match) {
+      return { isValid: false, error: 'Invalid mobile number or password.' };
+    }
+
+    // Ensure user exists & is linked to existing retailer account
+    if (!user && retailer) {
+      user = {
+        id: cred.userId || `usr_ret_${retailer.id.replace(/^ret_/, '').slice(-12)}`,
+        name: retailer.ownerName || retailer.storeName,
+        email: retailer.email || `retailer.${digits}@aryanagency.in`,
+        phone: retailer.phone,
+        role: 'retailer',
+        retailerId: retailer.id,
+        businessName: retailer.storeName,
+        address: retailer.address
+      };
+      this.saveUser(user);
+    } else if (user && retailer && !user.retailerId) {
+      user.retailerId = retailer.id;
+      this.saveUser(user);
+    }
+
+    if (!user) {
+      return { isValid: false, error: 'Invalid mobile number or password.' };
+    }
+
+    if (user.status === 'inactive' || (retailer && (retailer.status === 'inactive' || retailer.verificationStatus === 'rejected'))) {
+      return {
+        isValid: false,
+        error: 'Your store account is currently inactive. Please contact Aryan Agency admin.'
+      };
+    }
+
+    return { isValid: true, user, retailer };
+  }
+
+  public registerRetailerWithPassword(input: {
+    storeName: string;
+    ownerName: string;
+    phone: string;
+    address: string;
+    area?: string;
+    beatName?: string;
+    email?: string;
+    gstin?: string;
+    panNumber?: string;
+    password: string;
+  }): { success: boolean; user?: User; retailer?: Retailer; statusCode?: number; error?: string } {
+    const storeName = String(input.storeName || '').trim();
+    const ownerName = String(input.ownerName || '').trim();
+    const digits = normalizeIndianPhoneDigits(input.phone);
+    const address = String(input.address || '').trim();
+    const area = String(input.area || '').trim() || 'Utraula';
+    const beatName = String(input.beatName || '').trim() || 'Pending Beat Assignment';
+    const rawEmail = String(input.email || '').trim().toLowerCase();
+    const gstin = String(input.gstin || '').trim().toUpperCase();
+    const panNumber = String(input.panNumber || '').trim().toUpperCase();
+    const password = String(input.password || '');
+
+    if (storeName.length < 2) {
+      return { success: false, statusCode: 400, error: 'Please enter your store or shop name (minimum 2 characters).' };
+    }
+    if (ownerName.length < 2) {
+      return { success: false, statusCode: 400, error: 'Please enter the owner or proprietor name.' };
+    }
+    if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
+      return { success: false, statusCode: 400, error: 'Please enter a valid 10-digit Indian mobile number.' };
+    }
+    if (address.length < 5) {
+      return { success: false, statusCode: 400, error: 'Please enter your complete shop address.' };
+    }
+    if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      return { success: false, statusCode: 400, error: 'Please enter a valid email address or leave it blank.' };
+    }
+    if (password.length < 6) {
+      return { success: false, statusCode: 400, error: 'Password must be at least 6 characters long.' };
+    }
+
+    // Reject duplicate mobile number across existing retailers and users
+    const existingRetailer = (this.data.retailers || []).find(r => normalizeIndianPhoneDigits(r.phone) === digits);
+    const existingUserByPhone = (this.data.users || []).find(u => normalizeIndianPhoneDigits(u.phone) === digits);
+    if (existingRetailer || existingUserByPhone) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: 'This mobile number is already registered. Please sign in or contact Apna Store admin to reset your password.'
+      };
+    }
+
+    // Reject duplicate email if provided (protects email credential key)
+    if (rawEmail) {
+      const existingByEmail = (this.data.users || []).find(u => (u.email || '').trim().toLowerCase() === rawEmail);
+      const existingCredEmail = this.data.userCredentials?.[rawEmail];
+      if (existingByEmail || existingCredEmail) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: 'This email address is already linked to another account. Leave it blank or use a different email.'
+        };
+      }
+    }
+
+    const formattedPhone = `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    const now = new Date().toISOString();
+    const rand = Math.random().toString(36).slice(2, 6);
+    const retailerId = `ret_${Date.now()}_${rand}`;
+    const userId = `usr_ret_${Date.now()}_${rand}`;
+    const accountEmail = rawEmail || `retailer.${digits}@aryanagency.in`;
+
+    // Strictly enforce server-authoritative pending KYC state (no client privilege escalation)
+    const retailer: Retailer = {
+      id: retailerId,
+      storeName,
+      ownerName,
+      phone: formattedPhone,
+      ...(rawEmail ? { email: rawEmail } : {}),
+      address,
+      area,
+      beatName,
+      ...(gstin ? { gstin } : {}),
+      ...(panNumber ? { panNumber } : {}),
+      creditLimit: 0,
+      currentOutstanding: 0,
+      currentBalance: 0,
+      creditDaysAllowed: 0,
+      creditEnabled: false,
+      status: 'pending',
+      isActive: false,
+      createdAt: now,
+      submittedAt: now,
+      verificationStatus: 'pending',
+      verificationRemarks: 'Self-registered via Apna Store app — awaiting Admin KYC approval.',
+      verificationTimeline: [
+        {
+          id: `vt_${Date.now()}_${rand}`,
+          timestamp: now,
+          type: 'submitted',
+          actorName: ownerName,
+          actorRole: 'retailer',
+          title: 'KYC Onboarding Submitted',
+          description: `${storeName} submitted self-registration for Apna Store KYC verification.`
+        }
+      ]
+    };
+
+    const user: User = {
+      id: userId,
+      name: ownerName,
+      email: accountEmail,
+      phone: formattedPhone,
+      role: 'retailer',
+      status: 'pending',
+      retailerId,
+      businessName: storeName,
+      address,
+      city: area,
+      state: 'Uttar Pradesh',
+      ...(gstin ? { gstin } : {}),
+      ...(panNumber ? { panNumber } : {}),
+      verificationStatus: 'pending',
+      verificationRemarks: retailer.verificationRemarks
+    };
+
+    if (!this.data.userCredentials) {
+      this.data.userCredentials = {};
+    }
+
+    const passwordHash = hashPassword(password);
+    const credRecord: StoredCredential = {
+      passwordHash,
+      userId,
+      role: 'retailer',
+      phone: formattedPhone,
+      email: accountEmail,
+      updatedAt: now,
+      updatedBy: 'Self Registration'
+    };
+
+    // Persist retailer, linked user, and hashed credential only (never plain-text password)
+    this.data.retailers.push(retailer);
+    this.data.users.push(user);
+    this.data.userCredentials[`phone:${digits}`] = credRecord;
+    if (rawEmail) {
+      this.data.userCredentials[rawEmail] = { ...credRecord };
+    }
+    this.saveData(this.data);
+
+    return { success: true, user, retailer };
+  }
+
+  public changeUserPassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string
+  ): { success: boolean; error?: string } {
+    if (!newPassword || newPassword.length < 6) {
+      return { success: false, error: 'New password must be at least 6 characters long.' };
+    }
+    const user = this.getUserById(userId);
+    if (!user) {
+      return { success: false, error: 'User account not found.' };
+    }
+    const creds = this.data.userCredentials || {};
+    const phoneDigits = normalizeIndianPhoneDigits(user.phone);
+    const emailKey = (user.email || '').trim().toLowerCase();
+    const existingCred = (phoneDigits ? creds[`phone:${phoneDigits}`] : undefined) || (emailKey ? creds[emailKey] : undefined);
+
+    if (!existingCred || !existingCred.passwordHash || !verifyPasswordHash(currentPassword, existingCred.passwordHash)) {
+      return { success: false, error: 'Current password is incorrect.' };
+    }
+
+    const newHash = hashPassword(newPassword);
+    const updated: StoredCredential = {
+      ...existingCred,
+      passwordHash: newHash,
+      userId: user.id,
+      role: user.role,
+      updatedAt: new Date().toISOString(),
+      updatedBy: user.name || user.id
+    };
+    if (phoneDigits.length === 10) {
+      creds[`phone:${phoneDigits}`] = { ...updated };
+    }
+    if (emailKey) {
+      creds[emailKey] = { ...updated };
+    }
+    this.data.userCredentials = creds;
+    this.saveData(this.data);
+    return { success: true };
   }
 
   // ==========================================
@@ -2487,7 +2993,7 @@ class Database {
 
   public verifyUserCredentials(email: string, pass: string): { isValid: boolean; user?: User; error?: string } {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanPass = pass.trim();
+    const rawPass = String(pass || '');
 
     // 1. Look up user profile with alias support
     let user = (this.data.users || []).find(u => u.email && u.email.toLowerCase() === cleanEmail);
@@ -2496,7 +3002,7 @@ class Database {
     }
 
     if (!user) {
-      return { isValid: false, error: 'No account found with this email address.' };
+      return { isValid: false, error: 'Invalid email or password.' };
     }
 
     // Role correction: ensure salesman profiles are mapped to 'salesman' role
@@ -2507,23 +3013,31 @@ class Database {
       }
     }
 
-    // 2. Check credentials store
-    const stored = this.data.userCredentials ? this.data.userCredentials[cleanEmail] : null;
-    if (stored && stored.plainPassword) {
-      if (stored.plainPassword === cleanPass) {
+    // 2. Check salted scrypt password hash strictly
+    const creds = this.data.userCredentials || {};
+    const phoneDigits = normalizeIndianPhoneDigits(user.phone);
+    const stored =
+      creds[cleanEmail] ||
+      (user.email ? creds[user.email.trim().toLowerCase()] : undefined) ||
+      (phoneDigits ? creds[`phone:${phoneDigits}`] : undefined);
+
+    if (stored && stored.passwordHash) {
+      if (verifyPasswordHash(rawPass, stored.passwordHash) || verifyPasswordHash(rawPass.trim(), stored.passwordHash)) {
         return { isValid: true, user };
       }
+      return { isValid: false, error: 'Incorrect password. Please verify and try again.' };
     }
 
-    // 3. Fallback master passwords for seed/enterprise accounts
-    const lowerPass = cleanPass.toLowerCase();
-    if (
-      cleanPass === 'AryanAgency@2026' || lowerPass === 'aryanagency@2026' ||
-      cleanPass === 'Sales@2026' || lowerPass === 'sales@2026' ||
-      cleanPass === 'Delivery@2026' || lowerPass === 'delivery@2026' ||
-      cleanPass === 'password'
-    ) {
-      return { isValid: true, user };
+    // 3. Optional server-side environment password override for Admin accounts ONLY (never hardcoded)
+    const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+    if (user.role === 'admin' && envAdminPass) {
+      try {
+        const a = Buffer.from(rawPass);
+        const b = Buffer.from(envAdminPass);
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          return { isValid: true, user };
+        }
+      } catch {}
     }
 
     return { isValid: false, error: 'Incorrect password. Please verify and try again.' };

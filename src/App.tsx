@@ -17,9 +17,11 @@ import { InvoiceModal } from './components/InvoiceModal';
 import { CartDrawer, CheckoutPaymentDetails } from './components/CartDrawer';
 import { AuthModal } from './components/AuthModal';
 import { LoginPage } from './components/LoginPage';
+import { BrandSplashScreen } from './components/BrandSplashScreen';
 import { HomePage } from './components/HomePage';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { MobileHomeView } from './components/MobileHomeView';
+import { RetailerDashboardView } from './components/RetailerDashboardView';
 import { BannerManagementView } from './components/BannerManagementView';
 import { AccountDetailsModal } from './components/AccountDetailsModal';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
@@ -71,8 +73,8 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
-  // Public visitor view: 'home' (official FMCG distribution landing page) or 'auth' (login/signup)
-  const [publicView, setPublicView] = useState<'home' | 'auth'>('home');
+  // Public visitor view: start directly on clean login screen
+  const [publicView, setPublicView] = useState<'home' | 'auth'>('auth');
   const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
 
   // Master State
@@ -169,19 +171,10 @@ function MainApp() {
       if (data.retailers && data.retailers.length > 0 && !selectedCartRetailerId) {
         setSelectedCartRetailerId(data.retailers[0].id);
       }
-      // Load salesman visits
-      try {
-        const visitsData = await api.getVisits();
-        setVisits(visitsData || []);
-      } catch (vErr) {
-        console.warn('Could not fetch salesman visits:', vErr);
-      }
-      // Load promotional banners
-      try {
-        const bannersData = await api.getBanners();
-        setBanners(bannersData || []);
-      } catch (bErr) {
-        console.warn('Could not fetch banners:', bErr);
+      // Skip visits & banners for retailers so dashboard loads fast; fetch non-blocking for staff/admin
+      if (currentUser?.role !== 'retailer') {
+        api.getVisits().then(v => setVisits(v || [])).catch(() => {});
+        api.getBanners().then(b => setBanners(b || [])).catch(() => {});
       }
     } catch (err: any) {
       console.error('Failed to load FMCG data:', err?.message || err);
@@ -241,7 +234,7 @@ function MainApp() {
   // Sync active tab with user role permissions
   const getRoleHomeTab = (): NavTab => {
     if (currentRole === 'delivery') return 'deliveries';
-    if (currentRole === 'retailer') return 'products';
+    if (currentRole === 'retailer') return 'home';
     if (currentRole === 'accounts') return 'payments';
     if (currentRole === 'salesman') return 'dashboard';
     return 'dashboard';
@@ -859,20 +852,9 @@ function MainApp() {
     setActiveTab('payments');
   };
 
-  // 1. Session Verification Loading Guard
+  // 1. Session Verification Splash Screen with Apna Store watermark
   if (isAuthLoading) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white font-bold mb-4 shadow-xl shadow-blue-500/20 ring-4 ring-blue-500/20 animate-pulse">
-          <Building2 className="w-8 h-8" />
-        </div>
-        <h2 className="text-white font-bold text-lg mb-1 tracking-tight">Aryan Agency FMCG Distribution</h2>
-        <div className="flex items-center space-x-2 text-slate-400 text-xs mt-2">
-          <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
-          <span>Verifying Supabase authentication session...</span>
-        </div>
-      </div>
-    );
+    return <BrandSplashScreen message="Checking your account..." />;
   }
 
   // 2. Unauthenticated Guard: Show official FMCG Distribution Home Page first, or Auth Page upon clicking Login/SignUp
@@ -891,7 +873,6 @@ function MainApp() {
     return (
       <LoginPage
         initialMode={authInitialMode}
-        onBackToHome={() => setPublicView('home')}
         onLoginSuccess={(loggedInUser) => {
           const role = loggedInUser?.role || currentUser?.role;
           if (role === 'salesman') {
@@ -910,15 +891,9 @@ function MainApp() {
     );
   }
 
-  // 3. Authenticated Distribution Data Loading Guard
+  // 3. Authenticated Distribution Data Processing Splash Screen with Apna Store watermark
   if (loading) {
-    return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4 text-center">
-        <div className="w-12 h-12 rounded-full border-4 border-amber-500 border-t-transparent animate-spin mb-4" />
-        <h2 className="text-base font-bold text-white tracking-wide">ARYAN AGENCY FMCG DISTRIBUTION</h2>
-        <p className="text-xs text-slate-400 mt-1">Connecting to super-stockist inventory, beat ledgers & database...</p>
-      </div>
-    );
+    return <BrandSplashScreen message="Loading your store..." />;
   }
 
   // Pending counts
@@ -1019,9 +994,23 @@ function MainApp() {
         isAdmin ? 'md:pl-24 lg:pl-72 max-w-[1600px]' : 'max-w-7xl'
       }`}>
         
-        {/* Mobile Home Page View / Salesman Home Dashboard */}
+        {/* Home View: Retailer 6-Tile Dashboard / Salesman Dashboard / Admin & Staff Home */}
         {activeTab === 'home' && (
-          currentRole === 'salesman' ? (
+          currentRole === 'retailer' ? (
+            <RetailerDashboardView
+              currentUser={currentUser}
+              retailer={linkedRetailer}
+              orders={orders}
+              payments={payments}
+              onOpenNewOrder={() => {
+                setSelectedProductForOrder(undefined);
+                setSelectedRetailerForOrder(linkedRetailer?.id || currentUser?.retailerId);
+                setIsNewOrderModalOpen(true);
+              }}
+              onNavigateTab={setActiveTab}
+              onOpenProfile={() => setIsAccountDetailsModalOpen(true)}
+            />
+          ) : currentRole === 'salesman' ? (
             <SalesmanHomeDashboard
               salesman={currentSalesman}
               orders={orders}

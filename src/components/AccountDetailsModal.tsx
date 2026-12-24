@@ -36,7 +36,10 @@ import {
   Globe,
   Compass,
   Loader2,
-  Search
+  Search,
+  Lock,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { User, Order, Retailer, Salesman } from '../types';
 import { formatINR, api } from '../lib/api';
@@ -65,7 +68,51 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
   onLogout,
   onSaveRetailer
 }) => {
-  const { updateProfile, isAdmin, isRetailer } = useAuth();
+  const { updateProfile, changePassword, isAdmin, isRetailer } = useAuth();
+
+  // Change Password UI State
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmNewPwd, setConfirmNewPwd] = useState('');
+  const [showPwdChars, setShowPwdChars] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
+
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdSuccess(null);
+    if (!currentPwd) {
+      setPwdError('Enter your current password.');
+      return;
+    }
+    if (newPwd.length < 6) {
+      setPwdError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPwd !== confirmNewPwd) {
+      setPwdError('New passwords do not match.');
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const res = await changePassword(currentPwd, newPwd);
+      if (!res?.success) {
+        setPwdError(res?.error || 'Could not update password.');
+        return;
+      }
+      setPwdSuccess('Password updated successfully.');
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmNewPwd('');
+    } catch (err: any) {
+      setPwdError(err?.message || 'Could not update password.');
+    } finally {
+      setPwdBusy(false);
+    }
+  };
 
   // Find linked retailer profile if retailer
   const linkedRetailer = retailers.find(
@@ -1608,6 +1655,80 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
                   Call Hub
                 </a>
               </section>
+              {/* Change Password Section */}
+              <section className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-slate-600" />
+                    <p className="text-xs font-bold text-slate-900">Password &amp; Security</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowChangePassword(!showChangePassword);
+                      setPwdError(null);
+                      setPwdSuccess(null);
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    {showChangePassword ? 'Hide' : 'Change Password'}
+                  </button>
+                </div>
+
+                {showChangePassword && (
+                  <form onSubmit={handlePasswordUpdate} className="space-y-2.5 pt-2 border-t border-slate-200 text-xs">
+                    {pwdError && (
+                      <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700">
+                        {pwdError}
+                      </div>
+                    )}
+                    {pwdSuccess && (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-700">
+                        {pwdSuccess}
+                      </div>
+                    )}
+                    <div className="relative">
+                      <input
+                        type={showPwdChars ? 'text' : 'password'}
+                        value={currentPwd}
+                        onChange={(e) => setCurrentPwd(e.target.value)}
+                        placeholder="Current password"
+                        className="w-full pl-3 pr-9 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPwdChars(!showPwdChars)}
+                        className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 cursor-pointer"
+                      >
+                        {showPwdChars ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <input
+                      type={showPwdChars ? 'text' : 'password'}
+                      value={newPwd}
+                      onChange={(e) => setNewPwd(e.target.value)}
+                      placeholder="New password (min 6 characters)"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                    <input
+                      type={showPwdChars ? 'text' : 'password'}
+                      value={confirmNewPwd}
+                      onChange={(e) => setConfirmNewPwd(e.target.value)}
+                      placeholder="Confirm new password"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="submit"
+                      disabled={pwdBusy}
+                      className="w-full py-2 bg-[#0B1E3F] hover:bg-[#132f5f] text-white font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {pwdBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Update Password</span>
+                    </button>
+                  </form>
+                )}
+              </section>
+
             </>
           )}
 

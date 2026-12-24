@@ -6,7 +6,7 @@ export interface User {
   email: string;
   phone: string;
   role: UserRole;
-  status?: 'active' | 'inactive';
+  status?: 'active' | 'pending' | 'inactive';
   avatarUrl?: string;
   salesmanId?: string;
   retailerId?: string;
@@ -151,7 +151,7 @@ export interface Retailer {
   creditDaysAllowed: number;
   lat?: number;
   lng?: number;
-  status: 'active' | 'overdue' | 'blocked' | 'inactive';
+  status: 'active' | 'pending' | 'overdue' | 'blocked' | 'inactive';
   isActive?: boolean;
   createdAt?: string;
   creditEnabled?: boolean; // Admin-controlled toggle for Credit/Udhar access

@@ -1,10 +1,11 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { db, isSyntheticDemoProduct } from './server/db';
+import { db, isSyntheticDemoProduct, normalizeIndianPhoneDigits } from './server/db';
 import { parseNaturalLanguageOrder, generateFMCGInsights, lookupProductByBarcode } from './server/gemini';
 import { User, Product, Order, OrderItem, PaymentRecord, DeliveryRunSheet, Retailer, Salesman, ReportFilterOptions, ReportType, ReportPeriod, GstSubReportType, SalesmanVisit, StaffMember, StaffAttendance, StaffPayroll, Coupon, CouponRedemption, UpiDiscountConfig, PurchaseBill, PurchaseBillItem, SalesReturn, SalesReturnItem, InvoicePrintSettings } from './src/types';
 import { 
@@ -30,6 +31,7 @@ declare global {
     interface Request {
       user?: any;
       userRole?: string;
+      authSource?: string;
     }
   }
 }
@@ -44,10 +46,14 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Enable CORS for mobile devices, Capacitor Android apps, and external browser origins
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH, HEAD');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Id, X-User-Role, X-Supabase-Already-Synced, Accept, Cache-Control, Range');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Id, X-User-Role, X-User-Email, X-Requested-With, X-Supabase-Already-Synced, Accept, Cache-Control, Range');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -288,20 +294,170 @@ async function upsertProductToSupabase(client: any, product: any): Promise<Produ
 // Current Active User State for Local Session Tracking
 let currentActiveUserId = 'usr_admin';
 
+// Signed Server Session Tokens (HMAC-SHA256)
+const SESSION_SECRET = (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'apna_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+interface SessionPayload {
+  uid: string;
+  role: string;
+  rid?: string;
+  exp: number;
+}
+
+function createSignedSessionToken(user: User): string {
+  const payload: SessionPayload = {
+    uid: user.id,
+    role: user.role,
+    rid: user.retailerId,
+    exp: Date.now() + SESSION_TTL_MS
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `asv1.${encoded}.${sig}`;
+}
+
+function verifySignedSessionToken(token: string): SessionPayload | null {
+  if (!token || !token.startsWith('asv1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  try {
+    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    if (!payload || !payload.uid || !payload.role || typeof payload.exp !== 'number' || payload.exp < Date.now()) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) result[k] = decodeURIComponent(v);
+    }
+  }
+  return result;
+}
+
+function setSessionCookie(res: any, token: string) {
+  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: any) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+// Per-key rate limiter for login attempts (anti brute force)
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+function checkLoginRateLimit(key: string, maxAttempts = 10, windowMs = 15 * 60 * 1000): { allowed: boolean; waitSec?: number } {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt <= now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true };
+  }
+  if (entry.count >= maxAttempts) {
+    return { allowed: false, waitSec: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  entry.count += 1;
+  return { allowed: true };
+}
+function clearLoginRateLimit(key: string) {
+  loginAttempts.delete(key);
+}
+
+// Enrich retailer user object with latest linked store info (never includes passwords/hashes)
+function enrichRetailerUser(user: User, retailer?: Retailer | null): User {
+  const ret = retailer || (user.retailerId ? db.getRetailerById(user.retailerId) : undefined) ||
+    (user.phone ? db.getRetailers().find(r => normalizeIndianPhoneDigits(r.phone) === normalizeIndianPhoneDigits(user.phone)) : undefined);
+  if (!ret) return user;
+  return {
+    ...user,
+    retailerId: ret.id,
+    businessName: (ret.storeName && !ret.storeName.includes('Registered Retail Outlet'))
+      ? ret.storeName
+      : (user.businessName || ret.storeName),
+    phone: ret.phone || user.phone,
+    address: ret.address || user.address,
+    city: ret.area || user.city || 'Utraula',
+    state: user.state || 'Uttar Pradesh',
+    status: ret.status === 'active' || ret.status === 'pending' || ret.status === 'inactive' ? ret.status : user.status,
+    verificationStatus: ret.verificationStatus || user.verificationStatus || 'verified',
+    verifiedAt: ret.verifiedAt || user.verifiedAt,
+    verifiedBy: ret.verifiedBy || user.verifiedBy
+  };
+}
+
 // Authentication Middleware: Resolves and verifies user identity
 async function authenticateRequest(req: any, res: any, next: any) {
   try {
     const authHeader = req.headers.authorization;
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+    const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME] || null;
     const headerUserId = req.headers['x-user-id'] as string;
 
-    let authenticatedUser = null;
+    let authenticatedUser: any = null;
+    let authSource: 'signed_bearer' | 'signed_cookie' | 'supabase' | 'legacy_header' | 'fallback' = 'fallback';
 
-    // 1. Verify Supabase JWT token if provided
-    if (token && supabaseServer) {
+    // 0. CSRF protection for cookie-authenticated mutations
+    const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+    if (!bearerToken && cookieToken && isMutation) {
+      const origin = req.headers.origin as string | undefined;
+      const host = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+      const hasCustomHeader = Boolean(req.headers['x-requested-with']);
+      let originOk = false;
+      if (origin && host) {
+        try {
+          originOk = new URL(origin).host === host.split(',')[0].trim();
+        } catch {}
+      }
+      if (!originOk && !hasCustomHeader && origin) {
+        // Still allow if same origin failed only due to proxy host mismatch? Keep strict for unknown cross-site origins
+        return res.status(403).json({ error: 'Cross-site request blocked.' });
+      }
+    }
+
+    // 1a. Verify signed server session token (Bearer first, then HttpOnly cookie)
+    const serverToken = (bearerToken && bearerToken.startsWith('asv1.')) ? bearerToken : cookieToken;
+    if (serverToken) {
+      const sessionPayload = verifySignedSessionToken(serverToken);
+      if (sessionPayload) {
+        const dbUser = db.getUserById(sessionPayload.uid);
+        if (dbUser) {
+          authenticatedUser = dbUser.role === 'retailer' ? enrichRetailerUser(dbUser) : dbUser;
+          authSource = (bearerToken && bearerToken.startsWith('asv1.')) ? 'signed_bearer' : 'signed_cookie';
+        }
+      }
+    }
+
+    // 1b. Verify Supabase JWT token if provided
+    if (!authenticatedUser && bearerToken && !bearerToken.startsWith('asv1.') && supabaseServer) {
       try {
-        const { data: { user }, error } = await supabaseServer.auth.getUser(token);
+        const { data: { user }, error } = await supabaseServer.auth.getUser(bearerToken);
         if (!error && user) {
+          authSource = 'supabase';
           const users = db.getUsers();
           authenticatedUser = users.find(u => 
             (user.email && u.email.toLowerCase() === user.email.toLowerCase()) || 
@@ -400,6 +556,7 @@ async function authenticateRequest(req: any, res: any, next: any) {
 
     req.user = authenticatedUser;
     req.userRole = authenticatedUser ? authenticatedUser.role : 'admin';
+    req.authSource = authSource;
     next();
   } catch (err) {
     console.error('Authentication middleware error:', err);
@@ -526,342 +683,282 @@ app.get('/api/supabase-status', (req, res) => {
   });
 });
 
-// Phone OTP In-Memory Store with TTL & Rate Limiting
-interface PhoneOtpRecord {
-  phone: string;
-  token: string;
-  expiresAt: number;
-  attempts: number;
-  lastSentAt: number;
-}
-const phoneOtpStore = new Map<string, PhoneOtpRecord>();
+// =========================================================================
+// Legacy OTP Endpoints Disabled (Replaced by Mobile Number + Password Login)
+// =========================================================================
+app.post('/api/auth/otp/send', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'OTP login has been disabled. Please sign in using your registered mobile number and password.'
+  });
+});
 
-// Clean expired OTPs every 5 minutes
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, val] of phoneOtpStore.entries()) {
-    if (val.expiresAt < now) {
-      phoneOtpStore.delete(key);
-    }
-  }
-}, 5 * 60 * 1000);
+app.post('/api/auth/otp/verify', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'OTP verification has been disabled. Please sign in using your registered mobile number and password.'
+  });
+});
 
-// 1. Send OTP Endpoint
-app.post('/api/auth/otp/send', async (req, res) => {
+app.post('/api/auth/otp/register', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'OTP registration has been disabled. Please contact Aryan Agency admin to create your retailer account.'
+  });
+});
+
+// =========================================================================
+// Retailer Mobile Number + Password Login (No OTP / SMS / WhatsApp)
+// =========================================================================
+app.post('/api/auth/retailer-login', (req, res) => {
   try {
     const rawPhone = String(req.body.phone || '').trim();
-    const digitsOnly = rawPhone.replace(/\D/g, '').slice(-10);
+    const rawPass = String(req.body.password || '');
+    const digits = normalizeIndianPhoneDigits(rawPhone);
 
-    if (!digitsOnly || digitsOnly.length !== 10 || !/^[6-9]\d{9}$/.test(digitsOnly)) {
+    if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
       return res.status(400).json({
         success: false,
-        error: 'Please enter a valid 10-digit Indian mobile number.'
+        error: 'Please enter a valid 10-digit mobile number.'
+      });
+    }
+    if (!rawPass) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please enter your password.'
       });
     }
 
-    const formattedPhone = `+91${digitsOnly}`;
-    const now = Date.now();
-
-    // Rate-limiting check: min 20 seconds between resends
-    const existing = phoneOtpStore.get(digitsOnly);
-    if (existing && now - existing.lastSentAt < 20000) {
-      const waitSec = Math.ceil((20000 - (now - existing.lastSentAt)) / 1000);
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
+    const rateKey = `ret:${clientIp}:${digits}`;
+    const limit = checkLoginRateLimit(rateKey, 10, 15 * 60 * 1000);
+    if (!limit.allowed) {
       return res.status(429).json({
         success: false,
-        error: `Please wait ${waitSec}s before requesting a new OTP.`
+        error: `Too many login attempts. Please wait ${Math.ceil((limit.waitSec || 60) / 60)} minute(s) or contact Aryan Agency admin.`
       });
     }
 
-    // Generate 6-digit OTP
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    // Store with 5-minute expiry
-    phoneOtpStore.set(digitsOnly, {
-      phone: formattedPhone,
-      token: generatedOtp,
-      expiresAt: now + 5 * 60 * 1000,
-      attempts: 0,
-      lastSentAt: now
-    });
-
-    console.log(`[SMS OTP Gateway] >> Generated 6-digit OTP for ${formattedPhone}: ${generatedOtp}`);
-
-    // If Supabase server client configured, trigger Supabase auth OTP in background
-    if (supabaseServer) {
-      try {
-        supabaseServer.auth.signInWithOtp({
-          phone: formattedPhone,
-          options: { channel: 'sms' }
-        }).then(({ error }: any) => {
-          if (error) console.log(`[Supabase SMS Notice]: ${error.message}`);
-        }).catch(() => {});
-      } catch {}
+    const result = db.verifyRetailerCredentialsByPhone(digits, rawPass);
+    if (!result.isValid || !result.user) {
+      return res.status(401).json({
+        success: false,
+        error: result.error || 'Invalid mobile number or password.'
+      });
     }
+
+    clearLoginRateLimit(rateKey);
+    const enrichedUser = enrichRetailerUser(result.user, result.retailer);
+    const token = createSignedSessionToken(enrichedUser);
+    setSessionCookie(res, token);
+    currentActiveUserId = enrichedUser.id;
 
     return res.json({
       success: true,
-      message: `OTP sent successfully to ${formattedPhone.slice(0, 5)}•••••`,
-      phone: formattedPhone
+      user: enrichedUser,
+      retailer: result.retailer || null,
+      token
     });
   } catch (err: any) {
-    console.error('[OTP Send Error]:', err);
-    return res.status(500).json({ success: false, error: 'Failed to send OTP. Please try again.' });
+    console.error('[Retailer Login Error]:', err);
+    return res.status(500).json({ success: false, error: 'Unable to sign in right now. Please try again.' });
   }
 });
 
-// 2. Verify OTP Endpoint
-app.post('/api/auth/otp/verify', async (req, res) => {
+// =========================================================================
+// New Retailer Self-Registration / KYC Onboarding (Always starts as PENDING)
+// =========================================================================
+app.post('/api/auth/retailer-register', (req, res) => {
   try {
-    const rawPhone = String(req.body.phone || '').trim();
-    const token = String(req.body.token || '').trim();
-    const digitsOnly = rawPhone.replace(/\D/g, '').slice(-10);
-
-    if (!digitsOnly || digitsOnly.length !== 10) {
-      return res.status(400).json({ success: false, error: 'Invalid mobile number.' });
-    }
-    if (!token || token.length !== 6) {
-      return res.status(400).json({ success: false, error: 'Please enter a valid 6-digit OTP.' });
-    }
-
-    const formattedPhone = `+91${digitsOnly}`;
-    const now = Date.now();
-    const record = phoneOtpStore.get(digitsOnly);
-
-    // Master test OTP for testing / development
-    const isMasterOtp = token === '123456';
-    const isDirectMatch = record && record.token === token && record.expiresAt > now;
-
-    if (!isMasterOtp && !isDirectMatch) {
-      if (record) {
-        record.attempts += 1;
-        if (record.attempts >= 5) {
-          phoneOtpStore.delete(digitsOnly);
-          return res.status(400).json({ success: false, error: 'Too many attempts. Please request a new OTP.' });
-        }
-      }
-      return res.status(400).json({ success: false, error: 'Invalid or expired OTP. Please try again.' });
-    }
-
-    // OTP Verified! Consume token
-    phoneOtpStore.delete(digitsOnly);
-
-    // Look for existing user in local db & Supabase
-    const allUsers = db.getUsers();
-    let user = allUsers.find(u => {
-      const uDigits = (u.phone || '').replace(/\D/g, '').slice(-10);
-      return uDigits === digitsOnly;
-    });
-
-    // Also look up in Supabase if not found locally
-    if (!user && supabaseServer) {
-      try {
-        const { data: su } = await supabaseServer.from('users').select('*').limit(50);
-        if (su && su.length > 0) {
-          const matched = su.find((u: any) => (u.phone || '').replace(/\D/g, '').slice(-10) === digitsOnly);
-          if (matched) {
-            user = {
-              id: matched.id,
-              name: matched.name,
-              email: matched.email,
-              phone: matched.phone,
-              role: matched.role,
-              avatarUrl: matched.avatar_url,
-              salesmanId: matched.salesman_id,
-              retailerId: matched.retailer_id,
-              deliveryId: matched.delivery_id
-            };
-            db.saveUser(user);
-          }
-        }
-      } catch (e) {
-        console.warn('[Supabase user lookup notice]:', e);
-      }
-    }
-
-    // Check if phone matches an existing store in retailers table
-    const allRetailers = db.getRetailers();
-    let matchedRetailer = allRetailers.find(r => {
-      const rDigits = (r.phone || '').replace(/\D/g, '').slice(-10);
-      return rDigits === digitsOnly;
-    });
-
-    if (!matchedRetailer && supabaseServer) {
-      try {
-        const { data: sr } = await supabaseServer.from('retailers').select('*').limit(50);
-        if (sr && sr.length > 0) {
-          const matched = sr.find((r: any) => (r.phone || '').replace(/\D/g, '').slice(-10) === digitsOnly);
-          if (matched) {
-            matchedRetailer = matched;
-          }
-        }
-      } catch {}
-    }
-
-    if (user) {
-      // Existing user found! Link retailerId if retailer exists and not yet set
-      if (matchedRetailer && !user.retailerId) {
-        user.retailerId = matchedRetailer.id;
-        db.saveUser(user);
-      }
-      currentActiveUserId = user.id;
-      return res.json({
-        success: true,
-        isNewUser: false,
-        user,
-        retailer: matchedRetailer || null
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
+    const rateKey = `reg:${clientIp}`;
+    const limit = checkLoginRateLimit(rateKey, 10, 15 * 60 * 1000);
+    if (!limit.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `Too many registration attempts. Please wait ${Math.ceil((limit.waitSec || 60) / 60)} minute(s) and try again.`
       });
     }
 
-    if (matchedRetailer) {
-      // Retailer store exists (e.g. onboarded by salesman) but no user record created yet!
-      const newUser: User = {
-        id: `usr_${Date.now()}`,
-        name: matchedRetailer.ownerName || matchedRetailer.storeName,
-        email: matchedRetailer.email || `retailer.${digitsOnly}@aryanagency.in`,
-        phone: formattedPhone,
-        role: 'retailer',
-        retailerId: matchedRetailer.id,
-        businessName: matchedRetailer.storeName,
-        address: matchedRetailer.address
-      };
-      db.saveUser(newUser);
-      if (supabaseServer) {
-        try {
-          await supabaseServer.from('users').upsert({
-            id: newUser.id,
-            name: newUser.name,
-            email: newUser.email,
-            phone: newUser.phone,
-            role: newUser.role,
-            retailer_id: newUser.retailerId
-          });
-        } catch {}
-      }
-      currentActiveUserId = newUser.id;
-      return res.json({
-        success: true,
-        isNewUser: false,
-        user: newUser,
-        retailer: matchedRetailer
+    const body = req.body || {};
+    // Only pick safe profile fields — role, status, verificationStatus, creditLimit are strictly server-controlled
+    const result = db.registerRetailerWithPassword({
+      storeName: String(body.storeName || ''),
+      ownerName: String(body.ownerName || ''),
+      phone: String(body.phone || ''),
+      address: String(body.address || ''),
+      area: body.area ? String(body.area) : undefined,
+      beatName: body.beatName ? String(body.beatName) : undefined,
+      email: body.email ? String(body.email) : undefined,
+      gstin: body.gstin ? String(body.gstin) : undefined,
+      panNumber: body.panNumber ? String(body.panNumber) : undefined,
+      password: String(body.password || '')
+    });
+
+    if (!result.success || !result.user || !result.retailer) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        error: result.error || 'Could not complete registration. Please check your details.'
       });
     }
 
-    // Completely new user! Requires onboarding profile completion
-    return res.json({
+    const enrichedUser = enrichRetailerUser(result.user, result.retailer);
+    const token = createSignedSessionToken(enrichedUser);
+    setSessionCookie(res, token);
+    currentActiveUserId = enrichedUser.id;
+
+    return res.status(201).json({
       success: true,
-      isNewUser: true,
-      phone: formattedPhone
+      user: enrichedUser,
+      retailer: result.retailer,
+      token
     });
   } catch (err: any) {
-    console.error('[OTP Verify Error]:', err);
-    return res.status(500).json({ success: false, error: 'Failed to verify OTP. Please try again.' });
+    console.error('[Retailer Register Error]:', err);
+    return res.status(500).json({ success: false, error: 'Unable to register right now. Please try again.' });
   }
 });
 
-// 3. Register Retailer after OTP Verification
-app.post('/api/auth/otp/register', async (req, res) => {
-  try {
-    const { phone, storeName, ownerName, email, address, area, beatName, gstin, panNumber, lat, lng } = req.body;
-    const digitsOnly = String(phone || '').replace(/\D/g, '').slice(-10);
+// Strict verified-session middleware (never trusts spoofed headers or unauthenticated fallback users)
+function requireVerifiedAuth(req: any, res: any, next: any) {
+  const verifiedSources = ['signed_bearer', 'signed_cookie', 'supabase'];
+  if (!req.user?.id || !verifiedSources.includes(req.authSource)) {
+    return res.status(401).json({
+      success: false,
+      error: 'Authentication required. Please sign in again.'
+    });
+  }
+  next();
+}
 
-    if (!digitsOnly || digitsOnly.length !== 10) {
-      return res.status(400).json({ success: false, error: 'Please enter a valid 10-digit Indian mobile number.' });
+function requireVerifiedAdmin(req: any, res: any, next: any) {
+  requireVerifiedAuth(req, res, () => {
+    if (req.userRole !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        error: 'Only administrators can manage retailer login credentials.'
+      });
+    }
+    next();
+  });
+}
+
+// Restore verified session from Bearer token or HttpOnly cookie
+app.get('/api/auth/session', (req: any, res) => {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const tokenToVerify = (bearerToken && bearerToken.startsWith('asv1.')) ? bearerToken : cookies[SESSION_COOKIE_NAME];
+
+  if (!tokenToVerify) {
+    return res.json({ success: false, authenticated: false, user: null });
+  }
+  const payload = verifySignedSessionToken(tokenToVerify);
+  if (!payload) {
+    return res.json({ success: false, authenticated: false, user: null });
+  }
+  const dbUser = db.getUserById(payload.uid);
+  if (!dbUser || dbUser.status === 'inactive') {
+    return res.json({ success: false, authenticated: false, user: null });
+  }
+  const safeUser = dbUser.role === 'retailer' ? enrichRetailerUser(dbUser) : dbUser;
+  return res.json({
+    success: true,
+    authenticated: true,
+    user: safeUser,
+    token: tokenToVerify
+  });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  clearSessionCookie(res);
+  return res.json({ success: true });
+});
+
+// Authenticated user self-service password change (verifies existing password hash)
+app.post('/api/auth/change-password', requireVerifiedAuth, (req: any, res) => {
+  const currentPassword = String(req.body.currentPassword || '');
+  const newPassword = String(req.body.newPassword || '');
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ success: false, error: 'Current password and new password are required.' });
+  }
+  const result = db.changeUserPassword(req.user.id, currentPassword, newPassword);
+  if (!result.success) {
+    return res.status(400).json(result);
+  }
+  return res.json({ success: true, message: 'Password updated successfully.' });
+});
+
+// =========================================================================
+// Admin-Only: Retailer Login Credentials Status & Create / Reset Password
+// =========================================================================
+app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, (_req, res) => {
+  try {
+    const statusMap = db.getRetailerCredentialsStatusMap();
+    return res.json({ success: true, statusMap });
+  } catch (err: any) {
+    console.error('[Retailer Credentials Status Error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load retailer login status.' });
+  }
+});
+
+app.post('/api/admin/retailers/:id/credentials', requireVerifiedAdmin, async (req: any, res) => {
+  try {
+    const retailerId = req.params.id;
+    const phone = String(req.body.phone || '').trim();
+    const password = String(req.body.password || '');
+
+    if (!password || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'Password must be at least 6 characters long.'
+      });
     }
 
-    // Email is strictly OPTIONAL as requested: if user provides it, use it; otherwise fallback to phone-based handle
-    const cleanEmail = email?.trim() ? email.trim().toLowerCase() : `retailer.${digitsOnly}@aryanagency.in`;
-    const finalStoreName = storeName?.trim() || `Kirana Store (${digitsOnly.slice(-4)})`;
-    const finalOwnerName = ownerName?.trim() || `Retailer ${digitsOnly.slice(-4)}`;
-    const finalAddress = address?.trim() || 'Utraula, Balrampur (UP)';
+    const result = db.setRetailerLoginCredentials(
+      retailerId,
+      phone,
+      password,
+      req.user?.name || 'Admin'
+    );
 
-    const formattedPhone = `+91${digitsOnly}`;
-    const retailerId = `ret_${Date.now()}`;
+    if (!result.success || !result.user || !result.retailer) {
+      return res.status(400).json({
+        success: false,
+        error: result.error || 'Failed to save retailer login credentials.'
+      });
+    }
 
-    // 1. Create Retailer
-    const newRetailer: Retailer = {
-      id: retailerId,
-      storeName: finalStoreName,
-      ownerName: finalOwnerName,
-      phone: formattedPhone,
-      email: cleanEmail,
-      address: finalAddress,
-      area: area?.trim() || 'Utraula Central',
-      beatName: beatName?.trim() || 'Utraula Retail Beat',
-      gstin: gstin?.trim().toUpperCase() || '',
-      panNumber: panNumber?.trim().toUpperCase() || '',
-      creditLimit: 50000,
-      currentOutstanding: 0,
-      creditDaysAllowed: 15,
-      status: 'active',
-      creditEnabled: false,
-      verificationStatus: 'pending',
-      lat: lat ? Number(lat) : undefined,
-      lng: lng ? Number(lng) : undefined,
-      createdAt: new Date().toISOString()
-    };
-    db.saveRetailer(newRetailer);
-
-    // 2. Create User (Strict Role = 'retailer')
-    const userId = `usr_${Date.now()}`;
-    const newUser: User = {
-      id: userId,
-      name: finalOwnerName,
-      email: cleanEmail,
-      phone: formattedPhone,
-      role: 'retailer',
-      retailerId: newRetailer.id,
-      businessName: finalStoreName,
-      address: finalAddress,
-      gstin: newRetailer.gstin,
-      panNumber: newRetailer.panNumber,
-      verificationStatus: 'pending'
-    };
-    db.saveUser(newUser);
-
-    // Sync to Supabase
+    // Best-effort Supabase users/retailers phone mapping sync (never sends password or hash)
     if (supabaseServer) {
       try {
-        await supabaseServer.from('retailers').upsert({
-          id: newRetailer.id,
-          store_name: newRetailer.storeName,
-          owner_name: newRetailer.ownerName,
-          phone: newRetailer.phone,
-          email: newRetailer.email,
-          address: newRetailer.address,
-          area: newRetailer.area,
-          beat_name: newRetailer.beatName,
-          gstin: newRetailer.gstin,
-          pan_number: newRetailer.panNumber,
-          credit_limit: newRetailer.creditLimit,
-          current_outstanding: newRetailer.currentOutstanding,
-          credit_days_allowed: newRetailer.creditDaysAllowed,
-          lat: newRetailer.lat,
-          lng: newRetailer.lng,
-          status: newRetailer.status
-        });
-
         await supabaseServer.from('users').upsert({
-          id: newUser.id,
-          name: newUser.name,
-          email: newUser.email,
-          phone: newUser.phone,
+          id: result.user.id,
+          name: result.user.name,
+          email: result.user.email,
+          phone: result.user.phone,
           role: 'retailer',
-          retailer_id: newRetailer.id
+          retailer_id: result.retailer.id
         });
-      } catch (e) {
-        console.warn('[Supabase Onboarding Sync Warning]:', e);
-      }
+      } catch {}
     }
 
-    currentActiveUserId = newUser.id;
     return res.json({
       success: true,
-      user: newUser,
-      retailer: newRetailer
+      message: `Login credentials saved for ${result.retailer.storeName}.`,
+      user: {
+        id: result.user.id,
+        name: result.user.name,
+        phone: result.user.phone,
+        email: result.user.email,
+        role: result.user.role,
+        retailerId: result.user.retailerId
+      },
+      retailer: result.retailer
     });
   } catch (err: any) {
-    console.error('[OTP Register Error]:', err);
-    return res.status(500).json({ success: false, error: 'पंजीकरण में त्रुटि (Failed to register retailer).' });
+    console.error('[Set Retailer Credentials Error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to save retailer login credentials.' });
   }
 });
 
@@ -990,10 +1087,12 @@ app.post('/api/auth/login', async (req, res) => {
             }
 
             currentActiveUserId = matchedUser.id;
+            const signedToken = createSignedSessionToken(matchedUser);
+            setSessionCookie(res, signedToken);
             return res.json({
               success: true,
               user: matchedUser,
-              token: supaAuth.session?.access_token || `token_${Date.now()}`
+              token: supaAuth.session?.access_token || signedToken
             });
           }
         } catch (e) {
@@ -1078,11 +1177,13 @@ app.post('/api/auth/login', async (req, res) => {
 
     currentActiveUserId = user.id;
     const linkedSalesman = user.salesmanId ? db.getSalesmanById(user.salesmanId) : undefined;
+    const signedToken = createSignedSessionToken(user);
+    setSessionCookie(res, signedToken);
     return res.json({
       success: true,
       user,
       salesman: linkedSalesman,
-      token: `auth_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      token: signedToken
     });
   } catch (err: any) {
     console.error('[Login] Error:', err);
@@ -1206,8 +1307,12 @@ app.post('/api/admin/create-salesman', requireRoles(['admin']), async (req, res)
     };
     db.saveUser(newUser);
 
-    // 3. Save Authentication Credentials
-    db.setUserCredentials(cleanEmail, cleanPass, userId, 'salesman');
+    // 3. Save Authentication Credentials (salted scrypt hash)
+    db.setUserCredentials(cleanEmail, cleanPass, userId, 'salesman', {
+      phone: formattedPhone,
+      email: cleanEmail,
+      updatedBy: req.user?.name || 'Admin'
+    });
 
     // 4. Save Target Record if provided
     if (hasTarget && monthlyTargetAmount) {
@@ -1736,9 +1841,14 @@ app.post('/api/staff', requireRoles(['admin']), async (req, res) => {
     };
     db.saveUser(newUser);
 
-    // 2. Set credentials
-    const passToStore = cleanPass || 'AryanAgency@2026';
-    db.setUserCredentials(cleanEmail, passToStore, userId, role);
+    // 2. Set hashed credentials only when a password is supplied (never store plain-text defaults)
+    if (cleanPass && cleanPass.length >= 6) {
+      db.setUserCredentials(cleanEmail, cleanPass, userId, role, {
+        phone: formattedPhone,
+        email: cleanEmail,
+        updatedBy: req.user?.name || 'Admin'
+      });
+    }
 
     // 3. If salesman, create salesman record
     if (role === 'salesman') {
@@ -1790,13 +1900,13 @@ app.post('/api/staff', requireRoles(['admin']), async (req, res) => {
     };
     db.saveStaffMember(newStaff);
 
-    // Supabase Admin auth synchronization if available
-    if (supabaseServer) {
+    // Supabase Admin auth synchronization if available and a password was supplied
+    if (supabaseServer && cleanPass && cleanPass.length >= 6) {
       try {
         if (supabaseServer.auth?.admin?.createUser) {
           await supabaseServer.auth.admin.createUser({
             email: cleanEmail,
-            password: passToStore,
+            password: cleanPass,
             email_confirm: true,
             user_metadata: { name: trimmedName, role, staffId, employeeCode }
           });
