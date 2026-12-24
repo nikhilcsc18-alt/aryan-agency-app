@@ -5756,6 +5756,38 @@ app.get('/sitemap.xml', (req, res) => {
   return res.status(404).send('Sitemap not found');
 });
 
+// Dedicated PWA endpoints: manifest.webmanifest and sw.js
+app.get('/manifest.webmanifest', (_req, res) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  const possiblePaths = [
+    path.join(process.cwd(), 'public', 'manifest.webmanifest'),
+    path.join(process.cwd(), 'dist', 'manifest.webmanifest'),
+  ];
+  const manifestPath = possiblePaths.find(p => fs.existsSync(p));
+  if (manifestPath) {
+    return res.sendFile(manifestPath);
+  }
+  return res.status(404).json({ error: 'Manifest not found' });
+});
+
+app.get('/sw.js', (_req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  const possiblePaths = [
+    path.join(process.cwd(), 'public', 'sw.js'),
+    path.join(process.cwd(), 'dist', 'sw.js'),
+  ];
+  const swPath = possiblePaths.find(p => fs.existsSync(p));
+  if (swPath) {
+    return res.sendFile(swPath);
+  }
+  return res.status(404).send('Service worker not found');
+});
+
 // ============================================================================
 // Billing Console (myBillBook-style): Sales Invoices, Purchase Bills, Sales Returns
 // ============================================================================
