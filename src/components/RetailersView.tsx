@@ -368,6 +368,7 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
   const [isCredsUnsaved, setIsCredsUnsaved] = useState(false);
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [credentialsStatusError, setCredentialsStatusError] = useState<string | null>(null);
+  const [credCloudWarning, setCredCloudWarning] = useState<string | null>(null);
   const [newRetailerInitialPassword, setNewRetailerInitialPassword] = useState('');
 
   const loadCredentialsStatus = async () => {
@@ -377,6 +378,7 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
       if (res?.success && res.statusMap) {
         setCredentialsStatus(res.statusMap);
         setCredentialsStatusError(null);
+        setCredCloudWarning(res.cloudReady === false ? (res.cloudWarning || 'Add SUPABASE_SERVICE_ROLE_KEY in server secrets for permanent Supabase Auth password storage across redeploys.') : null);
       } else {
         setCredentialsStatusError(res?.error || 'Could not verify retailer login status. Please refresh or sign in again.');
       }
@@ -460,9 +462,19 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
         return;
       }
       setIsCredsUnsaved(false);
-      setCredSuccess(
-        `Saved! Retailer can now log in with mobile ${cleanDigits} and this password. Copy and share it now — it will not be shown again.`
-      );
+      if (res.cloudSynced) {
+        setCredCloudWarning(null);
+        setCredSuccess(
+          `Saved permanently to Supabase Auth! Retailer can log in with ${cleanDigits} and this password even after redeploys. Copy and share it now.`
+        );
+      } else {
+        setCredSuccess(
+          `Saved locally for ${cleanDigits}. Copy and share it now — it will not be shown again.`
+        );
+        setCredCloudWarning(
+          res.warning || 'Not yet synced to Supabase Auth. Configure SUPABASE_SERVICE_ROLE_KEY on the server so passwords survive redeploys permanently.'
+        );
+      }
       await loadCredentialsStatus();
       const updatedPhone = res.retailer?.phone || `+91 ${cleanDigits.slice(0, 5)} ${cleanDigits.slice(5)}`;
       setLocalRetailers(prev =>
@@ -3214,6 +3226,13 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                 <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
                   <span>{credSuccess}</span>
+                </div>
+              )}
+
+              {credCloudWarning && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span className="leading-relaxed">{credCloudWarning}</span>
                 </div>
               )}
 

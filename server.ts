@@ -96,6 +96,7 @@ const supabaseServer = isSupabaseReady
 
 const rawSupabaseServiceKey = (
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_SECRET_KEY ||
   process.env.SERVICE_ROLE_KEY ||
   ''
 ).trim();
@@ -982,9 +983,9 @@ app.post('/api/auth/retailer-login', async (req, res) => {
 
     let result = db.verifyRetailerCredentialsByPhone(digits, rawPass);
 
-    // Durable fallback: if local db.json was reset/restarted and doesn't have the hash yet,
-    // verify against Supabase Auth and re-hydrate the salted scrypt hash locally.
-    if (!result.isValid && (result.reason === 'not_set' || result.reason === 'retailer_not_found')) {
+    // Durable fallback: if local db.json was reset/restarted OR holds a stale hash from another instance,
+    // verify against Supabase Auth (authoritative cloud store) and re-hydrate the salted scrypt hash locally.
+    if (!result.isValid && (result.reason === 'not_set' || result.reason === 'retailer_not_found' || result.reason === 'wrong_password')) {
       const cloudCheck = await verifyRetailerViaSupabaseAuth({
         digits,
         password: rawPass,
@@ -1227,6 +1228,7 @@ app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, async (
         for (const r of retailers) {
           if (statusMap[r.id]?.hasLogin) continue;
           const digits = normalizeIndianPhoneDigits(r.phone);
+          const altAlias = `ret_${r.id.replace(/^ret_/, '')}@retailer.aryanagency.in`.toLowerCase();
           const match = authUsers.find(au => {
             const metaRetailerId = String(au.user_metadata?.retailerId || '');
             const metaDigits = normalizeIndianPhoneDigits(au.user_metadata?.phone || '');
@@ -1234,7 +1236,8 @@ app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, async (
             return (
               (metaRetailerId && metaRetailerId === r.id) ||
               (digits.length === 10 && metaDigits === digits) ||
-              (digits.length === 10 && auEmail === `retailer.${digits}@aryanagency.in`)
+              (digits.length === 10 && auEmail === `retailer.${digits}@aryanagency.in`) ||
+              auEmail === altAlias
             );
           });
           if (match) {
@@ -1250,7 +1253,16 @@ app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, async (
       }
     }
 
-    return res.json({ success: true, statusMap });
+    const cloudReady = Boolean(supabaseAdminServer);
+    return res.json({
+      success: true,
+      statusMap,
+      cloudReady,
+      storageMode: cloudReady ? 'supabase_auth' : 'local_only',
+      cloudWarning: cloudReady
+        ? undefined
+        : 'SUPABASE_SERVICE_ROLE_KEY is not configured on this server. Retailer passwords saved now are stored locally and can be lost on server redeploy. Add SUPABASE_SERVICE_ROLE_KEY in server environment secrets for permanent Supabase Auth storage.'
+    });
   } catch (err: any) {
     console.error('[Retailer Credentials Status Error]:', err);
     return res.status(500).json({ success: false, error: 'Failed to load retailer login status.' });
@@ -1323,10 +1335,23 @@ app.post('/api/admin/retailers/:id/credentials', requireVerifiedAdmin, async (re
       } catch {}
     }
 
+    const cloudReady = Boolean(supabaseAdminServer);
+    const warning = !cloudReady
+      ? 'Saved on this server only — add SUPABASE_SERVICE_ROLE_KEY in server secrets so passwords persist permanently in Supabase Auth across redeploys.'
+      : (!authSync.synced
+          ? `Saved locally, but Supabase Auth sync failed: ${authSync.error || 'Unknown error'}.`
+          : undefined);
+
     return res.json({
       success: true,
       cloudSynced: authSync.synced,
-      message: `Login credentials saved for ${result.retailer.storeName}.`,
+      cloudReady,
+      storageMode: cloudReady ? 'supabase_auth' : 'local_only',
+      cloudError: authSync.error,
+      warning,
+      message: authSync.synced
+        ? `Login credentials saved permanently to Supabase Auth for ${result.retailer.storeName}.`
+        : `Login credentials saved locally for ${result.retailer.storeName}.`,
       user: {
         id: result.user.id,
         name: result.user.name,

@@ -503,6 +503,9 @@ export const api = {
   async getRetailerCredentialsStatus(): Promise<{
     success: boolean;
     error?: string;
+    cloudReady?: boolean;
+    storageMode?: 'supabase_auth' | 'local_only';
+    cloudWarning?: string;
     statusMap: Record<string, {
       hasLogin: boolean;
       mappedPhone?: string;
@@ -528,6 +531,9 @@ export const api = {
       }
       return {
         success: true,
+        cloudReady: Boolean(parsed.cloudReady),
+        storageMode: parsed.storageMode,
+        cloudWarning: parsed.cloudWarning,
         statusMap: parsed.statusMap || {}
       };
     } catch (err: any) {
@@ -547,6 +553,10 @@ export const api = {
     retailer?: Retailer;
     user?: User;
     cloudSynced?: boolean;
+    cloudReady?: boolean;
+    storageMode?: 'supabase_auth' | 'local_only';
+    cloudError?: string;
+    warning?: string;
     message?: string;
     error?: string;
   }> {

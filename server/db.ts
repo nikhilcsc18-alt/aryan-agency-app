@@ -33,9 +33,12 @@ import {
   InvoicePrintSettings
 } from '../src/types';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+const DATA_DIR = process.env.APNA_DATA_DIR
+  ? path.resolve(process.env.APNA_DATA_DIR)
+  : path.join(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const DB_BACKUP_FILE = path.join(DATA_DIR, 'db.json.bak');
+const CREDENTIALS_BACKUP_FILE = path.join(DATA_DIR, 'retailer_credentials.json');
 
 // Exact synthetic demo seed products that were previously auto-seeded (ID + SKU pairs).
 // Matching BOTH id AND sku guarantees we never touch any genuine user-added or repurposed product.
@@ -972,6 +975,16 @@ class Database {
           }
         }
 
+        // Permanent Credential Safeguard: recover any missing valid password hashes
+        // from the protected credential mirror or rolling backup (never overwrites newer hashes)
+        const restored = this.mergeMissingCredentialsFromBackups(parsed.userCredentials);
+        if (restored > 0) {
+          console.log(`[Auth Safeguard] Restored ${restored} missing credential hash(es) from protected backup.`);
+          modified = true;
+        }
+        // Keep the protected mirror updated with all valid hashes (never stores plaintext)
+        this.saveCredentialsMirror(parsed.userCredentials);
+
         if (modified) {
           this.saveData(parsed);
         }
@@ -1006,6 +1019,75 @@ class Database {
       fs.renameSync(tmpFile, DB_FILE);
     } catch (e) {
       console.error('Failed to write db.json', e);
+    }
+  }
+
+  private mergeMissingCredentialsFromBackups(target: Record<string, StoredCredential>): number {
+    let restored = 0;
+    const sources: Record<string, any>[] = [];
+
+    for (const filePath of [CREDENTIALS_BACKUP_FILE, DB_BACKUP_FILE]) {
+      try {
+        if (!fs.existsSync(filePath)) continue;
+        const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        const creds = filePath === CREDENTIALS_BACKUP_FILE ? raw : raw?.userCredentials;
+        if (creds && typeof creds === 'object') {
+          sources.push(creds);
+        }
+      } catch {}
+    }
+
+    for (const src of sources) {
+      for (const [key, val] of Object.entries(src)) {
+        if (!val || typeof val !== 'object') continue;
+        const hash = typeof (val as any).passwordHash === 'string' ? (val as any).passwordHash : '';
+        if (!hash || !hash.startsWith('scrypt$')) continue;
+        const existing = target[key];
+        if (!existing || !existing.passwordHash) {
+          target[key] = {
+            passwordHash: hash,
+            userId: (val as any).userId,
+            role: (val as any).role,
+            phone: (val as any).phone,
+            email: (val as any).email,
+            updatedAt: (val as any).updatedAt || new Date().toISOString(),
+            updatedBy: (val as any).updatedBy
+          };
+          restored += 1;
+        }
+      }
+    }
+    return restored;
+  }
+
+  private saveCredentialsMirror(creds?: Record<string, StoredCredential>) {
+    if (!creds || typeof creds !== 'object') return;
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      // Never write empty mirror over an existing non-empty mirror, and never include plaintext fields
+      const sanitized: Record<string, StoredCredential> = {};
+      for (const [key, val] of Object.entries(creds)) {
+        if (!val || typeof val !== 'object' || !val.passwordHash) continue;
+        sanitized[key] = {
+          passwordHash: val.passwordHash,
+          userId: val.userId,
+          role: val.role,
+          phone: val.phone,
+          email: val.email,
+          updatedAt: val.updatedAt,
+          updatedBy: val.updatedBy
+        };
+      }
+      if (Object.keys(sanitized).length === 0 && fs.existsSync(CREDENTIALS_BACKUP_FILE)) {
+        return;
+      }
+      const tmpFile = `${CREDENTIALS_BACKUP_FILE}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpFile, JSON.stringify(sanitized, null, 2), 'utf-8');
+      fs.renameSync(tmpFile, CREDENTIALS_BACKUP_FILE);
+    } catch (e) {
+      console.warn('[Auth Safeguard] Could not update credentials mirror:', e);
     }
   }
 
@@ -2050,6 +2132,7 @@ class Database {
     if (phoneDigits.length === 10) {
       this.data.userCredentials[`phone:${phoneDigits}`] = { ...record };
     }
+    this.saveCredentialsMirror(this.data.userCredentials);
     this.saveData(this.data);
   }
 
@@ -2136,8 +2219,13 @@ class Database {
       this.data.userCredentials = {};
     }
 
-    // Clean old phone credential alias if admin changed the retailer's mobile number
-    if (prevDigits && prevDigits !== digits && this.data.userCredentials[`phone:${prevDigits}`]?.userId === user.id) {
+    // Clean old phone credential alias ONLY if it belongs to this exact retailer user (never touch staff/admin)
+    if (
+      prevDigits &&
+      prevDigits !== digits &&
+      this.data.userCredentials[`phone:${prevDigits}`]?.userId === user.id &&
+      this.data.userCredentials[`phone:${prevDigits}`]?.role === 'retailer'
+    ) {
       delete this.data.userCredentials[`phone:${prevDigits}`];
     }
 
@@ -2154,9 +2242,11 @@ class Database {
     };
 
     this.data.userCredentials[`phone:${digits}`] = record;
-    if (user.email) {
-      this.data.userCredentials[user.email.trim().toLowerCase()] = { ...record };
+    const emailKey = user.email ? user.email.trim().toLowerCase() : '';
+    if (emailKey && (!this.data.userCredentials[emailKey] || this.data.userCredentials[emailKey].role === 'retailer')) {
+      this.data.userCredentials[emailKey] = { ...record };
     }
+    this.saveCredentialsMirror(this.data.userCredentials);
     this.saveData(this.data);
 
     return { success: true, user, retailer };
@@ -2223,9 +2313,11 @@ class Database {
       updatedBy: 'Cloud Sync'
     };
     this.data.userCredentials[`phone:${digits}`] = record;
-    if (user.email) {
-      this.data.userCredentials[user.email.trim().toLowerCase()] = { ...record };
+    const emailKey = user.email ? user.email.trim().toLowerCase() : '';
+    if (emailKey && (!this.data.userCredentials[emailKey] || this.data.userCredentials[emailKey].role === 'retailer')) {
+      this.data.userCredentials[emailKey] = { ...record };
     }
+    this.saveCredentialsMirror(this.data.userCredentials);
     this.saveData(this.data);
     return { user, retailer };
   }
@@ -2524,6 +2616,7 @@ class Database {
     if (rawEmail) {
       this.data.userCredentials[rawEmail] = { ...credRecord };
     }
+    this.saveCredentialsMirror(this.data.userCredentials);
     this.saveData(this.data);
 
     return { success: true, user, retailer };
@@ -2566,6 +2659,7 @@ class Database {
       creds[emailKey] = { ...updated };
     }
     this.data.userCredentials = creds;
+    this.saveCredentialsMirror(this.data.userCredentials);
     this.saveData(this.data);
     return { success: true };
   }
