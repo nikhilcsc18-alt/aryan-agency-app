@@ -30,6 +30,7 @@ interface LoginPageProps {
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
+  onBackToHome,
   initialMode = 'signin'
 }) => {
   const {
@@ -776,6 +777,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </a>
           </div>
           <p className="text-[10.5px] text-slate-400">Powered by Aryan Agency</p>
+          {onBackToHome && (
+            <button
+              type="button"
+              id="login-back-to-home"
+              onClick={onBackToHome}
+              className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-[#0B1E3F] cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Website</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

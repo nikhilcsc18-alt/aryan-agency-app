@@ -330,105 +330,227 @@ export const Navigation: React.FC<NavigationProps> = ({
 
       {/* ========================================================================= */}
       {/* MOBILE BOTTOM APP NAVIGATION BAR (screens <= 767px)                       */}
-      {/* 4-tab fixed navigation: Home | Orders | Cart | Account                     */}
+      {/* Retailer: 5-tab (Home | Categories | Cart | Orders | Profile)             */}
+      {/* Staff/Admin: 4-tab (Home | Orders | Cart | Account)                       */}
       {/* ========================================================================= */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] pb-safe">
-        <div className="grid grid-cols-4 items-center h-16 px-1">
-          
-          {/* 1. Home Tab */}
-          <button
-            id="mobile-nav-home"
-            onClick={() => handleMobileTabClick('home')}
-            className={`relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 ${
-              activeTab === 'home' ? 'text-[#1A73E8]' : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <div className="relative mt-0.5">
+      {isRetailer ? (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(11,19,43,0.08)] pb-safe"
+        >
+          <div className="grid grid-cols-5 items-center h-16 px-1">
+            {/* 1. Home */}
+            <button
+              id="mobile-nav-home"
+              type="button"
+              onClick={() => handleMobileTabClick('home')}
+              className={`relative flex flex-col items-center justify-center h-full min-h-[44px] py-1 text-center transition-colors cursor-pointer select-none active:scale-95 ${
+                activeTab === 'home' ? 'text-[#0B132B]' : 'text-slate-500 hover:text-[#0B132B]'
+              }`}
+            >
               <Home className={`w-5 h-5 ${activeTab === 'home' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
-            </div>
-            <span className={`text-[11px] mt-1 tracking-tight ${
-              activeTab === 'home' ? 'font-black text-[#1A73E8]' : 'font-semibold text-slate-500'
-            }`}>
-              Home
-            </span>
-            {activeTab === 'home' && (
-              <span className="w-4 h-0.5 bg-[#1A73E8] rounded-full mt-0.5" />
-            )}
-          </button>
-
-          {/* 2. Orders Tab */}
-          <button
-            id="mobile-nav-orders"
-            onClick={() => handleMobileTabClick('orders')}
-            className={`relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 ${
-              activeTab === 'orders' ? 'text-[#1A73E8]' : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <div className="relative mt-0.5">
-              <ClipboardList className={`w-5 h-5 ${activeTab === 'orders' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
-              {ordersBadge !== undefined && ordersBadge > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-blue-600 text-white font-black text-[10px] flex items-center justify-center shadow-xs ring-2 ring-white">
-                  {ordersBadge > 99 ? '99+' : ordersBadge}
-                </span>
+              <span className={`text-[10.5px] mt-1 leading-none whitespace-nowrap ${
+                activeTab === 'home' ? 'font-bold text-[#0B132B]' : 'font-medium text-slate-500'
+              }`}>
+                Home
+              </span>
+              {activeTab === 'home' && (
+                <span className="w-5 h-0.5 bg-[#F59E0B] rounded-full mt-1" />
               )}
-            </div>
-            <span className={`text-[11px] mt-1 tracking-tight ${
-              activeTab === 'orders' ? 'font-black text-[#1A73E8]' : 'font-semibold text-slate-500'
-            }`}>
-              Orders
-            </span>
-            {activeTab === 'orders' && (
-              <span className="w-4 h-0.5 bg-[#1A73E8] rounded-full mt-0.5" />
-            )}
-          </button>
+            </button>
 
-          {/* 3. Cart Tab with Badge */}
-          <button
-            id="mobile-nav-cart"
-            onClick={() => {
-              if (onOpenCart) {
-                onOpenCart();
-              } else {
-                handleMobileTabClick('orders');
-              }
-            }}
-            className="relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 text-slate-500 hover:text-slate-800"
-          >
-            <div className="relative mt-0.5">
-              <ShoppingCart className="w-5 h-5 stroke-[1.8]" />
-              {cartCount > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center shadow-xs ring-2 ring-white">
-                  {cartCount > 99 ? '99+' : cartCount}
-                </span>
+            {/* 2. Categories */}
+            <button
+              id="mobile-nav-categories"
+              type="button"
+              onClick={() => handleMobileTabClick('products')}
+              className={`relative flex flex-col items-center justify-center h-full min-h-[44px] py-1 text-center transition-colors cursor-pointer select-none active:scale-95 ${
+                activeTab === 'products' ? 'text-[#0B132B]' : 'text-slate-500 hover:text-[#0B132B]'
+              }`}
+            >
+              <Package className={`w-5 h-5 ${activeTab === 'products' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[10.5px] mt-1 leading-none whitespace-nowrap ${
+                activeTab === 'products' ? 'font-bold text-[#0B132B]' : 'font-medium text-slate-500'
+              }`}>
+                Categories
+              </span>
+              {activeTab === 'products' && (
+                <span className="w-5 h-0.5 bg-[#F59E0B] rounded-full mt-1" />
               )}
-            </div>
-            <span className="text-[11px] mt-1 font-semibold text-slate-500 tracking-tight">
-              Cart
-            </span>
-          </button>
+            </button>
 
-          {/* 4. Account Tab */}
-          <button
-            id="mobile-nav-account"
-            onClick={() => {
-              if (onOpenAccountModal) {
-                onOpenAccountModal();
-              } else {
-                setIsMobileMenuOpen(true);
-              }
-            }}
-            className="relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 text-slate-500 hover:text-slate-800"
-          >
-            <div className="relative mt-0.5">
+            {/* 3. Cart */}
+            <button
+              id="mobile-nav-cart"
+              type="button"
+              onClick={() => {
+                if (onOpenCart) {
+                  onOpenCart();
+                } else {
+                  handleMobileTabClick('orders');
+                }
+              }}
+              className="relative flex flex-col items-center justify-center h-full min-h-[44px] py-1 text-center transition-colors cursor-pointer select-none active:scale-95 text-slate-500 hover:text-[#0B132B]"
+            >
+              <div className="relative">
+                <ShoppingCart className="w-5 h-5 stroke-[1.9]" />
+                {cartCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#F59E0B] text-[#0B132B] font-black text-[10px] tabular-nums flex items-center justify-center ring-2 ring-white">
+                    {cartCount > 99 ? '99+' : cartCount}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10.5px] mt-1 leading-none font-medium text-slate-500 whitespace-nowrap">
+                Cart
+              </span>
+            </button>
+
+            {/* 4. Orders */}
+            <button
+              id="mobile-nav-orders"
+              type="button"
+              onClick={() => handleMobileTabClick('orders')}
+              className={`relative flex flex-col items-center justify-center h-full min-h-[44px] py-1 text-center transition-colors cursor-pointer select-none active:scale-95 ${
+                activeTab === 'orders' ? 'text-[#0B132B]' : 'text-slate-500 hover:text-[#0B132B]'
+              }`}
+            >
+              <div className="relative">
+                <ClipboardList className={`w-5 h-5 ${activeTab === 'orders' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                {ordersBadge !== undefined && ordersBadge > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0B132B] text-white font-bold text-[9px] tabular-nums flex items-center justify-center ring-2 ring-white">
+                    {ordersBadge > 99 ? '99+' : ordersBadge}
+                  </span>
+                )}
+              </div>
+              <span className={`text-[10.5px] mt-1 leading-none whitespace-nowrap ${
+                activeTab === 'orders' ? 'font-bold text-[#0B132B]' : 'font-medium text-slate-500'
+              }`}>
+                Orders
+              </span>
+              {activeTab === 'orders' && (
+                <span className="w-5 h-0.5 bg-[#F59E0B] rounded-full mt-1" />
+              )}
+            </button>
+
+            {/* 5. Profile */}
+            <button
+              id="mobile-nav-profile"
+              type="button"
+              onClick={() => {
+                if (onOpenAccountModal) {
+                  onOpenAccountModal();
+                } else {
+                  setIsMobileMenuOpen(true);
+                }
+              }}
+              className="relative flex flex-col items-center justify-center h-full min-h-[44px] py-1 text-center transition-colors cursor-pointer select-none active:scale-95 text-slate-500 hover:text-[#0B132B]"
+            >
               <UserIcon className="w-5 h-5 stroke-[1.8]" />
-            </div>
-            <span className="text-[11px] mt-1 font-semibold text-slate-500 tracking-tight">
-              Account
-            </span>
-          </button>
+              <span className="text-[10.5px] mt-1 leading-none font-medium text-slate-500 whitespace-nowrap">
+                Profile
+              </span>
+            </button>
+          </div>
+        </nav>
+      ) : (
+        <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] pb-safe">
+          <div className="grid grid-cols-4 items-center h-16 px-1">
+            
+            {/* 1. Home Tab */}
+            <button
+              id="mobile-nav-home"
+              onClick={() => handleMobileTabClick('home')}
+              className={`relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 ${
+                activeTab === 'home' ? 'text-[#1A73E8]' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <div className="relative mt-0.5">
+                <Home className={`w-5 h-5 ${activeTab === 'home' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+              </div>
+              <span className={`text-[11px] mt-1 tracking-tight ${
+                activeTab === 'home' ? 'font-black text-[#1A73E8]' : 'font-semibold text-slate-500'
+              }`}>
+                Home
+              </span>
+              {activeTab === 'home' && (
+                <span className="w-4 h-0.5 bg-[#1A73E8] rounded-full mt-0.5" />
+              )}
+            </button>
 
+            {/* 2. Orders Tab */}
+            <button
+              id="mobile-nav-orders"
+              onClick={() => handleMobileTabClick('orders')}
+              className={`relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 ${
+                activeTab === 'orders' ? 'text-[#1A73E8]' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <div className="relative mt-0.5">
+                <ClipboardList className={`w-5 h-5 ${activeTab === 'orders' ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                {ordersBadge !== undefined && ordersBadge > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-blue-600 text-white font-black text-[10px] flex items-center justify-center shadow-xs ring-2 ring-white">
+                    {ordersBadge > 99 ? '99+' : ordersBadge}
+                  </span>
+                )}
+              </div>
+              <span className={`text-[11px] mt-1 tracking-tight ${
+                activeTab === 'orders' ? 'font-black text-[#1A73E8]' : 'font-semibold text-slate-500'
+              }`}>
+                Orders
+              </span>
+              {activeTab === 'orders' && (
+                <span className="w-4 h-0.5 bg-[#1A73E8] rounded-full mt-0.5" />
+              )}
+            </button>
+
+            {/* 3. Cart Tab with Badge */}
+            <button
+              id="mobile-nav-cart"
+              onClick={() => {
+                if (onOpenCart) {
+                  onOpenCart();
+                } else {
+                  handleMobileTabClick('orders');
+                }
+              }}
+              className="relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 text-slate-500 hover:text-slate-800"
+            >
+              <div className="relative mt-0.5">
+                <ShoppingCart className="w-5 h-5 stroke-[1.8]" />
+                {cartCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#E53E3E] text-white font-black text-[10px] flex items-center justify-center shadow-xs ring-2 ring-white">
+                    {cartCount > 99 ? '99+' : cartCount}
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] mt-1 font-semibold text-slate-500 tracking-tight">
+                Cart
+              </span>
+            </button>
+
+            {/* 4. Account Tab */}
+            <button
+              id="mobile-nav-account"
+              onClick={() => {
+                if (onOpenAccountModal) {
+                  onOpenAccountModal();
+                } else {
+                  setIsMobileMenuOpen(true);
+                }
+              }}
+              className="relative flex flex-col items-center justify-center h-full py-1 text-center transition-all cursor-pointer select-none active:scale-95 text-slate-500 hover:text-slate-800"
+            >
+              <div className="relative mt-0.5">
+                <UserIcon className="w-5 h-5 stroke-[1.8]" />
+              </div>
+              <span className="text-[11px] mt-1 font-semibold text-slate-500 tracking-tight">
+                Account
+              </span>
+            </button>
+
+          </div>
         </div>
-      </div>
+      )}
 
       {/* ========================================================================= */}
       {/* RESPONSIVE DRAWER / SIDEBAR (Mobile + Desktop Toggle)                     */}

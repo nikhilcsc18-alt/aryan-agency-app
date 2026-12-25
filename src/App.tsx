@@ -62,6 +62,7 @@ import {
   ProductPackingOption,
   AppNotification,
   PromotionalBanner,
+  Coupon,
   SalesmanVisit
 } from './types';
 import { getProductPackingOptions } from './lib/packingUtils';
@@ -73,8 +74,8 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
-  // Public visitor view: start directly on clean login screen
-  const [publicView, setPublicView] = useState<'home' | 'auth'>('auth');
+  // Public visitor flow: Step 1 = Website HomePage, Step 2 = Login / Sign Up (KYC)
+  const [publicView, setPublicView] = useState<'home' | 'auth'>('home');
   const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
 
   // Master State
@@ -88,6 +89,7 @@ function MainApp() {
   const [inventoryLogs, setInventoryLogs] = useState<InventoryMovement[]>([]);
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics | null>(null);
   const [banners, setBanners] = useState<PromotionalBanner[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   // Cart State
@@ -171,10 +173,11 @@ function MainApp() {
       if (data.retailers && data.retailers.length > 0 && !selectedCartRetailerId) {
         setSelectedCartRetailerId(data.retailers[0].id);
       }
-      // Skip visits & banners for retailers so dashboard loads fast; fetch non-blocking for staff/admin
+      // Fetch promotional offers & banners non-blocking so startup splash stays fast
+      api.getBanners().then(b => setBanners(b || [])).catch(() => {});
+      api.getCoupons().then(c => setCoupons(c || [])).catch(() => {});
       if (currentUser?.role !== 'retailer') {
         api.getVisits().then(v => setVisits(v || [])).catch(() => {});
-        api.getBanners().then(b => setBanners(b || [])).catch(() => {});
       }
     } catch (err: any) {
       console.error('Failed to load FMCG data:', err?.message || err);
@@ -873,6 +876,7 @@ function MainApp() {
     return (
       <LoginPage
         initialMode={authInitialMode}
+        onBackToHome={() => setPublicView('home')}
         onLoginSuccess={(loggedInUser) => {
           const role = loggedInUser?.role || currentUser?.role;
           if (role === 'salesman') {
@@ -1002,6 +1006,14 @@ function MainApp() {
               retailer={linkedRetailer}
               orders={orders}
               payments={payments}
+              products={products}
+              banners={banners}
+              coupons={coupons}
+              cartItems={cartItems}
+              onAddToCart={handleAddToCart}
+              onUpdateCartItem={handleUpdateCartItem}
+              onRemoveFromCart={handleRemoveFromCart}
+              onOpenCart={() => setIsCartOpen(true)}
               onOpenNewOrder={() => {
                 setSelectedProductForOrder(undefined);
                 setSelectedRetailerForOrder(linkedRetailer?.id || currentUser?.retailerId);
