@@ -709,8 +709,249 @@ app.post('/api/auth/otp/register', (_req, res) => {
 
 // =========================================================================
 // Retailer Mobile Number + Password Login (No OTP / SMS / WhatsApp)
+// Durable Supabase Auth helpers (bcrypt managed by Supabase; zero plaintext)
 // =========================================================================
-app.post('/api/auth/retailer-login', (req, res) => {
+const NON_RETAILER_ADMIN_EMAILS = new Set([
+  'nikhilcsc18@gmail.com',
+  'rockygupta928@gmail.com',
+  'aryan@aryanagency.in',
+  'admin@aryanagency.in'
+]);
+
+function mapSupabaseRetailerRow(sbRet: any): Retailer {
+  return {
+    id: sbRet.id,
+    storeName: sbRet.store_name || sbRet.storeName || 'Retail Store',
+    ownerName: sbRet.owner_name || sbRet.ownerName || 'Owner',
+    phone: sbRet.phone || '',
+    email: sbRet.email || undefined,
+    address: sbRet.address || '',
+    area: sbRet.area || 'Utraula',
+    beatName: sbRet.beat_name || sbRet.beatName || 'Default Beat',
+    gstin: sbRet.gstin || undefined,
+    panNumber: sbRet.pan_number || sbRet.panNumber || undefined,
+    status: sbRet.status || 'active',
+    verificationStatus: sbRet.verification_status || sbRet.verificationStatus || 'verified',
+    verificationRemarks: sbRet.verification_remarks || sbRet.verificationRemarks || undefined,
+    verifiedAt: sbRet.verified_at || sbRet.verifiedAt || undefined,
+    verifiedBy: sbRet.verified_by || sbRet.verifiedBy || undefined,
+    lat: sbRet.lat !== undefined && sbRet.lat !== null ? Number(sbRet.lat) : undefined,
+    lng: sbRet.lng !== undefined && sbRet.lng !== null ? Number(sbRet.lng) : undefined,
+    creditLimit: Number(sbRet.credit_limit ?? sbRet.creditLimit ?? 50000),
+    creditEnabled: sbRet.credit_enabled !== undefined ? Boolean(sbRet.credit_enabled) : undefined,
+    currentOutstanding: Number(sbRet.current_outstanding ?? sbRet.currentOutstanding ?? 0),
+    creditDaysAllowed: Number(sbRet.credit_days_allowed ?? sbRet.creditDaysAllowed ?? 15)
+  };
+}
+
+function getRetailerAuthEmails(digits: string, user?: Partial<User>, retailer?: Partial<Retailer>): string[] {
+  const candidates = [
+    user?.email,
+    retailer?.email,
+    digits.length === 10 ? `retailer.${digits}@aryanagency.in` : undefined,
+    retailer?.id ? `ret_${retailer.id.replace(/^ret_/, '')}@retailer.aryanagency.in` : undefined
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@') || NON_RETAILER_ADMIN_EMAILS.has(clean)) continue;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function isSupabaseAuthUserRetailer(authUser: any): boolean {
+  if (!authUser) return false;
+  const email = String(authUser.email || '').trim().toLowerCase();
+  if (NON_RETAILER_ADMIN_EMAILS.has(email)) return false;
+  const metaRole = String(authUser.user_metadata?.role || authUser.app_metadata?.role || '').toLowerCase();
+  if (metaRole && metaRole !== 'retailer') return false;
+  // Also reject if this email belongs to a local non-retailer staff/admin user
+  const localStaff = db.getUsers().find(u => u.role !== 'retailer' && (u.email || '').trim().toLowerCase() === email);
+  if (localStaff) return false;
+  return true;
+}
+
+async function fetchSupabaseRetailer(opts: { id?: string; digits?: string }): Promise<Retailer | null> {
+  const client = supabaseAdminServer || supabaseServer;
+  if (!client || Date.now() < supabaseNetworkBackoffUntil) return null;
+  try {
+    if (opts.id) {
+      const { data } = await client.from('retailers').select('*').eq('id', opts.id).maybeSingle();
+      if (data) return mapSupabaseRetailerRow(data);
+    }
+    if (opts.digits && opts.digits.length === 10) {
+      const { data } = await client.from('retailers').select('*').ilike('phone', `%${opts.digits.slice(-4)}%`).limit(50);
+      const match = (data || []).find((row: any) => normalizeIndianPhoneDigits(row.phone) === opts.digits);
+      if (match) return mapSupabaseRetailerRow(match);
+    }
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      supabaseNetworkBackoffUntil = Date.now() + 60_000;
+    }
+  }
+  return null;
+}
+
+async function listSupabaseAuthRetailerUsers(): Promise<any[]> {
+  if (!supabaseAdminServer || Date.now() < supabaseNetworkBackoffUntil) return [];
+  const collected: any[] = [];
+  try {
+    let page = 1;
+    const perPage = 200;
+    while (page <= 10) {
+      const { data, error } = await supabaseAdminServer.auth.admin.listUsers({ page, perPage });
+      if (error || !data?.users) break;
+      collected.push(...data.users.filter(isSupabaseAuthUserRetailer));
+      if (data.users.length < perPage) break;
+      page += 1;
+    }
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      supabaseNetworkBackoffUntil = Date.now() + 60_000;
+    }
+  }
+  return collected;
+}
+
+async function syncRetailerPasswordToSupabaseAuth(input: {
+  user: User;
+  retailer: Retailer;
+  digits: string;
+  password: string;
+}): Promise<{ synced: boolean; error?: string }> {
+  if (!supabaseAdminServer || Date.now() < supabaseNetworkBackoffUntil) {
+    return { synced: false };
+  }
+  const emails = getRetailerAuthEmails(input.digits, input.user, input.retailer);
+  const primaryEmail = emails[0];
+  if (!primaryEmail) {
+    return { synced: false, error: 'No valid retailer auth email available.' };
+  }
+  try {
+    const authUsers = await listSupabaseAuthRetailerUsers();
+    const existing = authUsers.find(au => {
+      const auEmail = String(au.email || '').trim().toLowerCase();
+      const metaRetailerId = String(au.user_metadata?.retailerId || '');
+      const metaDigits = normalizeIndianPhoneDigits(au.user_metadata?.phone || '');
+      return (
+        emails.includes(auEmail) ||
+        (metaRetailerId && metaRetailerId === input.retailer.id) ||
+        (input.digits.length === 10 && metaDigits === input.digits)
+      );
+    });
+
+    const userMeta = {
+      role: 'retailer',
+      retailerId: input.retailer.id,
+      userId: input.user.id,
+      phone: input.retailer.phone,
+      name: input.user.name || input.retailer.ownerName || input.retailer.storeName,
+      storeName: input.retailer.storeName
+    };
+
+    if (existing) {
+      const { error } = await supabaseAdminServer.auth.admin.updateUserById(existing.id, {
+        password: input.password,
+        email_confirm: true,
+        user_metadata: { ...(existing.user_metadata || {}), ...userMeta }
+      });
+      if (error) {
+        return { synced: false, error: error.message };
+      }
+      return { synced: true };
+    }
+
+    const { error } = await supabaseAdminServer.auth.admin.createUser({
+      email: primaryEmail,
+      password: input.password,
+      email_confirm: true,
+      user_metadata: userMeta
+    });
+    if (error) {
+      return { synced: false, error: error.message };
+    }
+    return { synced: true };
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      supabaseNetworkBackoffUntil = Date.now() + 60_000;
+    }
+    return { synced: false, error: err?.message || 'Cloud sync failed.' };
+  }
+}
+
+async function verifyRetailerViaSupabaseAuth(input: {
+  digits: string;
+  password: string;
+  localUser?: User;
+  localRetailer?: Retailer;
+}): Promise<{ isValid: boolean; authUserId?: string; email?: string; retailer?: Retailer; user?: User; invalidPassword?: boolean }> {
+  if (!isSupabaseReady || Date.now() < supabaseNetworkBackoffUntil) {
+    return { isValid: false };
+  }
+  const retailer = input.localRetailer || (await fetchSupabaseRetailer({ digits: input.digits })) || undefined;
+  const emailsSet = new Set<string>(getRetailerAuthEmails(input.digits, input.localUser, retailer));
+
+  // If admin client is available, check exact email from Auth metadata (handles edited phone/email cleanly)
+  if (supabaseAdminServer) {
+    const authUsers = await listSupabaseAuthRetailerUsers();
+    for (const au of authUsers) {
+      const metaDigits = normalizeIndianPhoneDigits(au.user_metadata?.phone || '');
+      const metaRetailerId = String(au.user_metadata?.retailerId || '');
+      if (
+        (input.digits.length === 10 && metaDigits === input.digits) ||
+        (retailer && metaRetailerId === retailer.id)
+      ) {
+        const cleanEmail = String(au.email || '').trim().toLowerCase();
+        if (cleanEmail && !NON_RETAILER_ADMIN_EMAILS.has(cleanEmail)) {
+          emailsSet.add(cleanEmail);
+        }
+      }
+    }
+  }
+
+  const emails = Array.from(emailsSet);
+  if (emails.length === 0) return { isValid: false };
+
+  // Use a fresh stateless client so signInWithPassword never mutates the shared supabaseServer session
+  const authClient = createClient(rawSupabaseUrl, rawSupabaseKey, {
+    auth: { autoRefreshToken: false, persistSession: false }
+  });
+
+  for (const email of emails) {
+    try {
+      const { data, error } = await authClient.auth.signInWithPassword({ email, password: input.password });
+      if (!error && data?.user) {
+        if (!isSupabaseAuthUserRetailer(data.user)) {
+          continue;
+        }
+        const metaRetailerId = String(data.user.user_metadata?.retailerId || '');
+        const resolvedRetailer = retailer
+          || (metaRetailerId ? (db.getRetailerById(metaRetailerId) || await fetchSupabaseRetailer({ id: metaRetailerId }) || undefined) : undefined);
+        return {
+          isValid: true,
+          authUserId: data.user.id,
+          email,
+          retailer: resolvedRetailer,
+          user: input.localUser
+        };
+      }
+    } catch (err: any) {
+      if (isSupabaseNetworkError(err)) {
+        supabaseNetworkBackoffUntil = Date.now() + 60_000;
+        break;
+      }
+    }
+  }
+
+  return { isValid: false };
+}
+
+app.post('/api/auth/retailer-login', async (req, res) => {
   try {
     const rawPhone = String(req.body.phone || '').trim();
     const rawPass = String(req.body.password || '');
@@ -739,7 +980,38 @@ app.post('/api/auth/retailer-login', (req, res) => {
       });
     }
 
-    const result = db.verifyRetailerCredentialsByPhone(digits, rawPass);
+    let result = db.verifyRetailerCredentialsByPhone(digits, rawPass);
+
+    // Durable fallback: if local db.json was reset/restarted and doesn't have the hash yet,
+    // verify against Supabase Auth and re-hydrate the salted scrypt hash locally.
+    if (!result.isValid && (result.reason === 'not_set' || result.reason === 'retailer_not_found')) {
+      const cloudCheck = await verifyRetailerViaSupabaseAuth({
+        digits,
+        password: rawPass,
+        localUser: result.user,
+        localRetailer: result.retailer
+      });
+      if (cloudCheck.isValid) {
+        const hydrated = db.cacheVerifiedRetailerPasswordHash({
+          digits,
+          plainPassword: rawPass,
+          user: cloudCheck.user,
+          retailer: cloudCheck.retailer,
+          authUserId: cloudCheck.authUserId,
+          email: cloudCheck.email
+        });
+        const isInactive = hydrated.user.status === 'inactive'
+          || (hydrated.retailer && (hydrated.retailer.status === 'inactive' || hydrated.retailer.verificationStatus === 'rejected'));
+        if (isInactive) {
+          return res.status(401).json({
+            success: false,
+            error: 'Your store account is currently inactive. Please contact Aryan Agency admin.'
+          });
+        }
+        result = { isValid: true, user: hydrated.user, retailer: hydrated.retailer };
+      }
+    }
+
     if (!result.isValid || !result.user) {
       return res.status(401).json({
         success: false,
@@ -768,7 +1040,7 @@ app.post('/api/auth/retailer-login', (req, res) => {
 // =========================================================================
 // New Retailer Self-Registration / KYC Onboarding (Always starts as PENDING)
 // =========================================================================
-app.post('/api/auth/retailer-register', (req, res) => {
+app.post('/api/auth/retailer-register', async (req, res) => {
   try {
     const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
     const rateKey = `reg:${clientIp}`;
@@ -800,6 +1072,43 @@ app.post('/api/auth/retailer-register', (req, res) => {
         success: false,
         error: result.error || 'Could not complete registration. Please check your details.'
       });
+    }
+
+    const digits = normalizeIndianPhoneDigits(result.retailer.phone);
+    // Best-effort durable sync to Supabase Auth + tables (never stores plaintext password in DB tables)
+    if (supabaseAdminServer) {
+      await syncRetailerPasswordToSupabaseAuth({
+        user: result.user,
+        retailer: result.retailer,
+        digits,
+        password: String(body.password || '')
+      }).catch(() => {});
+    }
+    if (supabaseServer && Date.now() >= supabaseNetworkBackoffUntil) {
+      const sbClient = supabaseAdminServer || supabaseServer;
+      Promise.resolve(sbClient.from('retailers').upsert({
+        id: result.retailer.id,
+        store_name: result.retailer.storeName,
+        owner_name: result.retailer.ownerName,
+        phone: result.retailer.phone,
+        address: result.retailer.address,
+        area: result.retailer.area,
+        beat_name: result.retailer.beatName,
+        gstin: result.retailer.gstin,
+        pan_number: result.retailer.panNumber,
+        credit_limit: 0,
+        credit_enabled: false,
+        verification_status: 'pending',
+        status: 'pending'
+      })).catch(() => {});
+      Promise.resolve(sbClient.from('users').upsert({
+        id: result.user.id,
+        name: result.user.name,
+        email: result.user.email,
+        phone: result.user.phone,
+        role: 'retailer',
+        retailer_id: result.retailer.id
+      })).catch(() => {});
     }
 
     const enrichedUser = enrichRetailerUser(result.user, result.retailer);
@@ -876,7 +1185,7 @@ app.post('/api/auth/logout', (_req, res) => {
 });
 
 // Authenticated user self-service password change (verifies existing password hash)
-app.post('/api/auth/change-password', requireVerifiedAuth, (req: any, res) => {
+app.post('/api/auth/change-password', requireVerifiedAuth, async (req: any, res) => {
   const currentPassword = String(req.body.currentPassword || '');
   const newPassword = String(req.body.newPassword || '');
   if (!currentPassword || !newPassword) {
@@ -886,15 +1195,61 @@ app.post('/api/auth/change-password', requireVerifiedAuth, (req: any, res) => {
   if (!result.success) {
     return res.status(400).json(result);
   }
+  // Sync retailer password updates to Supabase Auth when configured
+  if (supabaseAdminServer && req.user?.role === 'retailer') {
+    const dbUser = db.getUserById(req.user.id) || req.user;
+    const retailer = dbUser.retailerId ? db.getRetailerById(dbUser.retailerId) : undefined;
+    const digits = normalizeIndianPhoneDigits(retailer?.phone || dbUser.phone);
+    if (retailer && digits.length === 10) {
+      await syncRetailerPasswordToSupabaseAuth({
+        user: dbUser,
+        retailer,
+        digits,
+        password: newPassword
+      }).catch(() => {});
+    }
+  }
   return res.json({ success: true, message: 'Password updated successfully.' });
 });
 
 // =========================================================================
 // Admin-Only: Retailer Login Credentials Status & Create / Reset Password
 // =========================================================================
-app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, (_req, res) => {
+app.get('/api/admin/retailers/credentials-status', requireVerifiedAdmin, async (_req, res) => {
   try {
     const statusMap = db.getRetailerCredentialsStatusMap();
+
+    // Merge Supabase Auth retailer users so Admin sees accurate status even after a server restart
+    if (supabaseAdminServer && Date.now() >= supabaseNetworkBackoffUntil) {
+      const authUsers = await listSupabaseAuthRetailerUsers();
+      if (authUsers.length > 0) {
+        const retailers = db.getRetailers();
+        for (const r of retailers) {
+          if (statusMap[r.id]?.hasLogin) continue;
+          const digits = normalizeIndianPhoneDigits(r.phone);
+          const match = authUsers.find(au => {
+            const metaRetailerId = String(au.user_metadata?.retailerId || '');
+            const metaDigits = normalizeIndianPhoneDigits(au.user_metadata?.phone || '');
+            const auEmail = String(au.email || '').trim().toLowerCase();
+            return (
+              (metaRetailerId && metaRetailerId === r.id) ||
+              (digits.length === 10 && metaDigits === digits) ||
+              (digits.length === 10 && auEmail === `retailer.${digits}@aryanagency.in`)
+            );
+          });
+          if (match) {
+            statusMap[r.id] = {
+              hasLogin: true,
+              mappedPhone: digits,
+              mappedUserId: String(match.user_metadata?.userId || match.id),
+              updatedAt: match.updated_at || match.created_at || null,
+              updatedBy: 'Cloud Sync'
+            };
+          }
+        }
+      }
+    }
+
     return res.json({ success: true, statusMap });
   } catch (err: any) {
     console.error('[Retailer Credentials Status Error]:', err);
@@ -915,11 +1270,19 @@ app.post('/api/admin/retailers/:id/credentials', requireVerifiedAdmin, async (re
       });
     }
 
+    // If retailer exists in Supabase but not yet in local cache, pull it first
+    let fallbackRetailer: Retailer | undefined;
+    if (!db.getRetailerById(retailerId)) {
+      const fetched = await fetchSupabaseRetailer({ id: retailerId });
+      if (fetched) fallbackRetailer = fetched;
+    }
+
     const result = db.setRetailerLoginCredentials(
       retailerId,
       phone,
       password,
-      req.user?.name || 'Admin'
+      req.user?.name || 'Admin',
+      fallbackRetailer
     );
 
     if (!result.success || !result.user || !result.retailer) {
@@ -929,10 +1292,21 @@ app.post('/api/admin/retailers/:id/credentials', requireVerifiedAdmin, async (re
       });
     }
 
+    const digits = normalizeIndianPhoneDigits(result.retailer.phone);
+
+    // Durable cloud sync via Supabase Auth Admin API (bcrypt managed by Supabase; zero plaintext stored in tables)
+    const authSync = await syncRetailerPasswordToSupabaseAuth({
+      user: result.user,
+      retailer: result.retailer,
+      digits,
+      password
+    });
+
     // Best-effort Supabase users/retailers phone mapping sync (never sends password or hash)
-    if (supabaseServer) {
+    const sbClient = supabaseAdminServer || supabaseServer;
+    if (sbClient && Date.now() >= supabaseNetworkBackoffUntil) {
       try {
-        await supabaseServer.from('users').upsert({
+        await sbClient.from('users').upsert({
           id: result.user.id,
           name: result.user.name,
           email: result.user.email,
@@ -941,10 +1315,17 @@ app.post('/api/admin/retailers/:id/credentials', requireVerifiedAdmin, async (re
           retailer_id: result.retailer.id
         });
       } catch {}
+      try {
+        await sbClient.from('retailers').update({
+          phone: result.retailer.phone,
+          updated_at: new Date().toISOString()
+        }).eq('id', result.retailer.id);
+      } catch {}
     }
 
     return res.json({
       success: true,
+      cloudSynced: authSync.synced,
       message: `Login credentials saved for ${result.retailer.storeName}.`,
       user: {
         id: result.user.id,
@@ -5644,6 +6025,33 @@ app.all(['/download/aryan-agency-app.apk', '/downloads/aryan-agency-app.apk', '/
     return res.status(405).send('Method Not Allowed');
   }
 
+  const versionConfig = db.getAppVersionConfig();
+  const latestVersionCode = Number(versionConfig?.versionCode) || 0;
+  let localApkVersionCode = 0;
+
+  try {
+    const metaPaths = [
+      path.join(process.cwd(), 'public', 'download', 'apk-meta.json'),
+      path.join(process.cwd(), 'dist', 'download', 'apk-meta.json'),
+    ];
+    const metaPath = metaPaths.find(p => fs.existsSync(p));
+    if (metaPath) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+      localApkVersionCode = Number(meta?.versionCode) || 0;
+    }
+  } catch {}
+
+  const remoteDownloadUrl =
+    (versionConfig?.downloadUrl && versionConfig.downloadUrl.startsWith('https://') && !versionConfig.downloadUrl.includes('aryanagency.in/download/'))
+      ? versionConfig.downloadUrl
+      : GITHUB_LATEST_APK_URL;
+
+  // Never serve an outdated local APK when a newer signed release is already published
+  if (latestVersionCode > 0 && localApkVersionCode > 0 && latestVersionCode > localApkVersionCode) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    return res.redirect(302, remoteDownloadUrl);
+  }
+
   const possiblePaths = [
     path.join(process.cwd(), 'public', 'download', 'aryan-agency-app.apk'),
     path.join(process.cwd(), 'dist', 'download', 'aryan-agency-app.apk'),
@@ -5658,7 +6066,7 @@ app.all(['/download/aryan-agency-app.apk', '/downloads/aryan-agency-app.apk', '/
         res.setHeader('Content-Type', 'application/vnd.android.package-archive');
         res.setHeader('Content-Length', stat.size.toString());
         res.setHeader('Content-Disposition', 'attachment; filename="aryan-agency-app.apk"');
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         res.setHeader('Accept-Ranges', 'bytes');
 
         if (req.method === 'HEAD') {
@@ -5673,8 +6081,9 @@ app.all(['/download/aryan-agency-app.apk', '/downloads/aryan-agency-app.apk', '/
     }
   }
 
-  // Developer / Backup Fallback: Redirect to GitHub Releases mirror if local file is missing
-  return res.redirect(302, GITHUB_LATEST_APK_URL);
+  // Backup Fallback: Redirect to GitHub Releases mirror if local file is missing
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  return res.redirect(302, remoteDownloadUrl);
 });
 
 // App Version & APK Distribution Configuration Endpoints (Live update sync for mobile apps)

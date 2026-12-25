@@ -2057,9 +2057,14 @@ class Database {
     retailerId: string,
     phoneInput: string,
     plainPassword: string,
-    adminActor?: string
+    adminActor?: string,
+    fallbackRetailer?: Retailer
   ): { success: boolean; user?: User; retailer?: Retailer; error?: string } {
-    const retailer = this.getRetailerById(retailerId);
+    let retailer = this.getRetailerById(retailerId);
+    if (!retailer && fallbackRetailer && fallbackRetailer.id === retailerId) {
+      retailer = { ...fallbackRetailer };
+      this.saveRetailer(retailer);
+    }
     if (!retailer) {
       return { success: false, error: 'Retailer account not found.' };
     }
@@ -2087,12 +2092,12 @@ class Database {
     const prevDigits = normalizeIndianPhoneDigits(retailer.phone);
 
     // Update retailer phone if admin updated it
-    if (prevDigits !== digits) {
+    if (prevDigits !== digits || retailer.phone !== formattedPhone) {
       retailer.phone = formattedPhone;
       this.saveRetailer(retailer);
     }
 
-    // Find existing linked retailer User record (preserving existing ID & data relationships)
+    // Find existing linked RETAILER User record only (never hijack an admin/salesman/delivery user!)
     let user = (this.data.users || []).find(u =>
       u.role === 'retailer' && (
         u.retailerId === retailer.id ||
@@ -2101,20 +2106,13 @@ class Database {
       )
     );
 
-    if (!user) {
-      // Fallback: check if any user matches retailerId
-      user = (this.data.users || []).find(u => u.retailerId === retailer.id);
-    }
-
     if (user) {
-      // Preserve existing user ID & role unless non-admin
-      if (user.role === 'retailer') {
-        user.phone = formattedPhone;
-        user.retailerId = retailer.id;
-        user.businessName = retailer.storeName;
-        if (!user.name) user.name = retailer.ownerName || retailer.storeName;
-        this.saveUser(user);
-      }
+      // Preserve existing user ID & role
+      user.phone = formattedPhone;
+      user.retailerId = retailer.id;
+      user.businessName = retailer.storeName;
+      if (!user.name) user.name = retailer.ownerName || retailer.storeName;
+      this.saveUser(user);
     } else {
       const cleanEmail = (retailer.email && retailer.email.includes('@'))
         ? retailer.email.trim().toLowerCase()
@@ -2148,7 +2146,7 @@ class Database {
     const record: StoredCredential = {
       passwordHash,
       userId: user.id,
-      role: user.role,
+      role: 'retailer',
       phone: formattedPhone,
       email: user.email,
       updatedAt: now,
@@ -2162,6 +2160,74 @@ class Database {
     this.saveData(this.data);
 
     return { success: true, user, retailer };
+  }
+
+  public cacheVerifiedRetailerPasswordHash(input: {
+    digits: string;
+    plainPassword: string;
+    user?: User;
+    retailer?: Retailer;
+    authUserId?: string;
+    email?: string;
+  }): { user: User; retailer?: Retailer } {
+    const digits = normalizeIndianPhoneDigits(input.digits);
+    const formattedPhone = `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    let retailer = input.retailer
+      ? (this.getRetailerById(input.retailer.id) || input.retailer)
+      : (this.data.retailers || []).find(r => normalizeIndianPhoneDigits(r.phone) === digits);
+
+    if (retailer && !this.getRetailerById(retailer.id)) {
+      this.saveRetailer(retailer);
+    }
+
+    let user = (this.data.users || []).find(u =>
+      u.role === 'retailer' && (
+        (input.user && u.id === input.user.id) ||
+        (retailer && u.retailerId === retailer.id) ||
+        normalizeIndianPhoneDigits(u.phone) === digits
+      )
+    );
+
+    if (!user) {
+      const cleanEmail = (input.email || input.user?.email || retailer?.email || `retailer.${digits}@aryanagency.in`).trim().toLowerCase();
+      user = {
+        id: input.user?.id || (retailer ? `usr_ret_${retailer.id.replace(/^ret_/, '').slice(-12)}` : `usr_ret_${input.authUserId || digits}`),
+        name: input.user?.name || retailer?.ownerName || retailer?.storeName || `Retailer ${digits}`,
+        email: cleanEmail,
+        phone: formattedPhone,
+        role: 'retailer',
+        retailerId: retailer?.id || input.user?.retailerId,
+        businessName: retailer?.storeName || input.user?.businessName,
+        address: retailer?.address || input.user?.address,
+        status: retailer?.status === 'inactive' ? 'inactive' : (retailer?.status === 'pending' ? 'pending' : 'active'),
+        verificationStatus: retailer?.verificationStatus || input.user?.verificationStatus || 'verified'
+      };
+      this.saveUser(user);
+    } else if (retailer && !user.retailerId) {
+      user.retailerId = retailer.id;
+      this.saveUser(user);
+    }
+
+    if (!this.data.userCredentials) {
+      this.data.userCredentials = {};
+    }
+    const passwordHash = hashPassword(input.plainPassword);
+    const now = new Date().toISOString();
+    const record: StoredCredential = {
+      passwordHash,
+      userId: user.id,
+      role: 'retailer',
+      phone: formattedPhone,
+      email: user.email,
+      updatedAt: now,
+      updatedBy: 'Cloud Sync'
+    };
+    this.data.userCredentials[`phone:${digits}`] = record;
+    if (user.email) {
+      this.data.userCredentials[user.email.trim().toLowerCase()] = { ...record };
+    }
+    this.saveData(this.data);
+    return { user, retailer };
   }
 
   public getRetailerCredentialsStatusMap(): Record<string, {
@@ -2179,17 +2245,28 @@ class Database {
       updatedBy: string | null;
     }> = {};
     const creds = this.data.userCredentials || {};
+    const credValues = Object.values(creds);
     const users = this.data.users || [];
 
     for (const r of this.data.retailers || []) {
       const digits = normalizeIndianPhoneDigits(r.phone);
       const user = users.find(u =>
         u.role === 'retailer' && (u.retailerId === r.id || (digits && normalizeIndianPhoneDigits(u.phone) === digits))
-      ) || users.find(u => u.retailerId === r.id);
+      );
 
       const byPhone = digits ? creds[`phone:${digits}`] : undefined;
-      const byEmail = user?.email ? creds[user.email.trim().toLowerCase()] : undefined;
-      const cred = byPhone?.passwordHash ? byPhone : (byEmail?.passwordHash ? byEmail : undefined);
+      const byUserEmail = user?.email ? creds[user.email.trim().toLowerCase()] : undefined;
+      const byRetailerEmail = r.email ? creds[r.email.trim().toLowerCase()] : undefined;
+      const byScan = credValues.find(c =>
+        c &&
+        c.passwordHash &&
+        c.role === 'retailer' &&
+        ((user && c.userId === user.id) || (digits && normalizeIndianPhoneDigits(c.phone) === digits))
+      );
+      const cred = (byPhone?.passwordHash ? byPhone : undefined)
+        || (byUserEmail?.passwordHash ? byUserEmail : undefined)
+        || (byRetailerEmail?.passwordHash ? byRetailerEmail : undefined)
+        || byScan;
 
       map[r.id] = {
         hasLogin: Boolean(cred?.passwordHash),
@@ -2211,13 +2288,19 @@ class Database {
   public verifyRetailerCredentialsByPhone(
     phoneInput: string,
     pass: string
-  ): { isValid: boolean; user?: User; retailer?: Retailer; error?: string } {
+  ): {
+    isValid: boolean;
+    user?: User;
+    retailer?: Retailer;
+    reason?: 'invalid_input' | 'retailer_not_found' | 'not_set' | 'wrong_password' | 'inactive';
+    error?: string;
+  } {
     const digits = normalizeIndianPhoneDigits(phoneInput);
     if (digits.length !== 10 || !/^[6-9]\d{9}$/.test(digits)) {
-      return { isValid: false, error: 'Please enter a valid 10-digit mobile number.' };
+      return { isValid: false, reason: 'invalid_input', error: 'Please enter a valid 10-digit mobile number.' };
     }
     if (!pass || typeof pass !== 'string') {
-      return { isValid: false, error: 'Please enter your password.' };
+      return { isValid: false, reason: 'invalid_input', error: 'Please enter your password.' };
     }
 
     const retailer = (this.data.retailers || []).find(r => normalizeIndianPhoneDigits(r.phone) === digits);
@@ -2229,7 +2312,7 @@ class Database {
     );
 
     if (!user && !retailer) {
-      return { isValid: false, error: 'Invalid mobile number or password.' };
+      return { isValid: false, reason: 'retailer_not_found', error: 'Invalid mobile number or password.' };
     }
 
     // Check hashed credential strictly (no plain-text, no default/master password fallback!)
@@ -2247,13 +2330,16 @@ class Database {
     if (!cred || !cred.passwordHash) {
       return {
         isValid: false,
+        user,
+        retailer,
+        reason: 'not_set',
         error: 'Login password is not set for this mobile number yet. Please ask Aryan Agency admin to set your password.'
       };
     }
 
     const match = verifyPasswordHash(pass, cred.passwordHash);
     if (!match) {
-      return { isValid: false, error: 'Invalid mobile number or password.' };
+      return { isValid: false, user, retailer, reason: 'wrong_password', error: 'Invalid mobile number or password.' };
     }
 
     // Ensure user exists & is linked to existing retailer account
@@ -2275,12 +2361,13 @@ class Database {
     }
 
     if (!user) {
-      return { isValid: false, error: 'Invalid mobile number or password.' };
+      return { isValid: false, reason: 'retailer_not_found', error: 'Invalid mobile number or password.' };
     }
 
     if (user.status === 'inactive' || (retailer && (retailer.status === 'inactive' || retailer.verificationStatus === 'rejected'))) {
       return {
         isValid: false,
+        reason: 'inactive',
         error: 'Your store account is currently inactive. Please contact Aryan Agency admin.'
       };
     }

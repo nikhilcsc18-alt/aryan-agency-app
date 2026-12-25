@@ -17,8 +17,8 @@ export interface AppVersionInfo {
 declare const __APP_VERSION__: string | undefined;
 
 export const CURRENT_APP_VERSION = 
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.4';
-export const CURRENT_VERSION_CODE = 134;
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.5';
+export const CURRENT_VERSION_CODE = 135;
 
 const VERSION_CHECK_ENDPOINT = '/download/version.json';
 const AUTO_UPDATE_PREF_KEY = 'aryan_auto_update_enabled';
@@ -29,8 +29,8 @@ const LAST_SKIPPED_VERSION_KEY = 'aryan_last_skipped_version';
  * Returns > 0 if v1 > v2, < 0 if v1 < v2, 0 if equal
  */
 export function compareVersions(v1: string, v2: string): number {
-  const parts1 = v1.split('.').map(p => parseInt(p, 10) || 0);
-  const parts2 = v2.split('.').map(p => parseInt(p, 10) || 0);
+  const parts1 = v1.replace(/^v/i, '').split('.').map(p => parseInt(p, 10) || 0);
+  const parts2 = v2.replace(/^v/i, '').split('.').map(p => parseInt(p, 10) || 0);
   const maxLen = Math.max(parts1.length, parts2.length);
 
   for (let i = 0; i < maxLen; i++) {
@@ -63,7 +63,9 @@ export async function checkForAppUpdates(): Promise<{
     }
 
     const versionInfo: AppVersionInfo = await response.json();
-    const hasUpdate = compareVersions(versionInfo.version, CURRENT_APP_VERSION) > 0;
+    const semverNewer = compareVersions(versionInfo.version, CURRENT_APP_VERSION) > 0;
+    const codeNewer = Boolean(versionInfo.versionCode && Number(versionInfo.versionCode) > CURRENT_VERSION_CODE);
+    const hasUpdate = semverNewer || codeNewer;
 
     return {
       hasUpdate,
@@ -101,13 +103,16 @@ export async function performInAppUpdate(
     }
   }
 
-  // Update Service Worker registration if active
+  // Update Service Worker registration if active and activate immediately
   if ('serviceWorker' in navigator) {
     onProgress?.(70, 'Synchronizing latest features...');
     try {
       const registrations = await navigator.serviceWorker.getRegistrations();
       for (const reg of registrations) {
         await reg.update();
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
       }
     } catch (e) {
       console.warn('[AutoUpdate] SW update warning:', e);
@@ -127,9 +132,11 @@ export async function performInAppUpdate(
   await new Promise(r => setTimeout(r, 300));
 
   try {
-    window.location.reload();
+    const url = new URL(window.location.href);
+    url.searchParams.set('u', String(Date.now()));
+    window.location.replace(url.toString());
   } catch {
-    window.location.href = window.location.href;
+    window.location.reload();
   }
 }
 

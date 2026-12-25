@@ -38,7 +38,8 @@ import {
   Globe,
   Compass,
   KeyRound,
-  EyeOff
+  EyeOff,
+  Copy
 } from 'lucide-react';
 import { Retailer, Order, Salesman, SalesmanVisit } from '../types';
 import { formatINR, formatINRDecimals, api } from '../lib/api';
@@ -364,16 +365,24 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
   const [isSavingCreds, setIsSavingCreds] = useState(false);
   const [credError, setCredError] = useState<string | null>(null);
   const [credSuccess, setCredSuccess] = useState<string | null>(null);
+  const [isCredsUnsaved, setIsCredsUnsaved] = useState(false);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+  const [credentialsStatusError, setCredentialsStatusError] = useState<string | null>(null);
   const [newRetailerInitialPassword, setNewRetailerInitialPassword] = useState('');
 
   const loadCredentialsStatus = async () => {
     if (!isAdmin) return;
     try {
       const res = await api.getRetailerCredentialsStatus();
-      if (res && res.statusMap) {
+      if (res?.success && res.statusMap) {
         setCredentialsStatus(res.statusMap);
+        setCredentialsStatusError(null);
+      } else {
+        setCredentialsStatusError(res?.error || 'Could not verify retailer login status. Please refresh or sign in again.');
       }
-    } catch {}
+    } catch {
+      setCredentialsStatusError('Could not verify retailer login status. Please refresh or sign in again.');
+    }
   };
 
   useEffect(() => {
@@ -405,6 +414,21 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
     setShowCredPassword(true);
     setCredError(null);
     setCredSuccess(null);
+    setIsCredsUnsaved(false);
+    setCopiedCreds(false);
+  };
+
+  const handleCopyLoginDetails = async () => {
+    if (!credentialModalRetailer) return;
+    const cleanDigits = credPhone.replace(/\D/g, '').slice(-10);
+    const text = `Apna Store Login Details\nShop: ${credentialModalRetailer.storeName}\nMobile: ${cleanDigits}\nPassword: ${credPassword}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+      setTimeout(() => setCopiedCreds(false), 2000);
+    } catch {
+      setCredError('Could not copy automatically. Please select and copy the password manually.');
+    }
   };
 
   const handleSaveRetailerCredentials = async (e: React.FormEvent) => {
@@ -435,12 +459,14 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
         setCredError(res?.error || 'Failed to save login credentials.');
         return;
       }
+      setIsCredsUnsaved(false);
       setCredSuccess(
-        `Login saved for +91 ${cleanDigits}. Share this password securely with the retailer now — it will not be shown again.`
+        `Saved! Retailer can now log in with mobile ${cleanDigits} and this password. Copy and share it now — it will not be shown again.`
       );
       await loadCredentialsStatus();
+      const updatedPhone = res.retailer?.phone || `+91 ${cleanDigits.slice(0, 5)} ${cleanDigits.slice(5)}`;
       setLocalRetailers(prev =>
-        prev.map(r => (r.id === credentialModalRetailer.id ? { ...r, phone: `+91${cleanDigits}` } : r))
+        prev.map(r => (r.id === credentialModalRetailer.id ? { ...r, ...(res.retailer || {}), phone: updatedPhone } : r))
       );
     } catch (err: any) {
       setCredError(err?.message || 'Failed to save login credentials.');
@@ -938,13 +964,16 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
         if (cleanDigits.length === 10 && newRetailerInitialPassword.trim().length >= 6) {
           const targetId = createdId || (await api.getRetailers()).find(r => (r.phone || '').replace(/\D/g, '').slice(-10) === cleanDigits)?.id;
           if (targetId) {
-            await api.setRetailerCredentials(targetId, {
+            const credRes = await api.setRetailerCredentials(targetId, {
               phone: cleanDigits,
               password: newRetailerInitialPassword.trim()
-            }).catch((err: any) => {
-              console.warn('Initial password setup warning:', err?.message || err);
             });
             await loadCredentialsStatus();
+            if (!credRes?.success) {
+              setCredentialsStatusError(
+                credRes?.error || 'Retailer store was created, but the initial login password could not be saved. Click Set Login on the store card to retry.'
+              );
+            }
           }
         }
       }
@@ -1051,6 +1080,31 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
 
   return (
     <div className="space-y-5 animate-in fade-in duration-150">
+      {isAdmin && credentialsStatusError && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{credentialsStatusError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={loadCredentialsStatus}
+              className="font-bold text-amber-800 hover:underline cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setCredentialsStatusError(null)}
+              className="text-amber-600 hover:text-amber-900 cursor-pointer"
+              aria-label="Dismiss warning"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-lg border border-slate-200 shadow-xs">
@@ -3163,6 +3217,13 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                 </div>
               )}
 
+              {isCredsUnsaved && credPassword.length > 0 && !credSuccess && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>Not saved yet — click <strong>Save Password</strong> below to activate this password for login.</span>
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Mapped Mobile Number (Login ID)
@@ -3177,7 +3238,12 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                     maxLength={10}
                     required
                     value={credPhone}
-                    onChange={(e) => setCredPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    onChange={(e) => {
+                      setCredPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                      setCredSuccess(null);
+                      setCredError(null);
+                      setIsCredsUnsaved(true);
+                    }}
                     placeholder="10-digit mobile number"
                     className="w-full px-3 py-2 font-mono font-semibold text-slate-900 focus:outline-none"
                   />
@@ -3196,6 +3262,10 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                       setCredPassword(generated);
                       setCredConfirmPassword(generated);
                       setShowCredPassword(true);
+                      setCredSuccess(null);
+                      setCredError(null);
+                      setCopiedCreds(false);
+                      setIsCredsUnsaved(true);
                     }}
                     className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
                   >
@@ -3208,7 +3278,13 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                     required
                     minLength={6}
                     value={credPassword}
-                    onChange={(e) => setCredPassword(e.target.value)}
+                    onChange={(e) => {
+                      setCredPassword(e.target.value);
+                      setCredSuccess(null);
+                      setCredError(null);
+                      setCopiedCreds(false);
+                      setIsCredsUnsaved(true);
+                    }}
                     placeholder="Minimum 6 characters"
                     className="w-full pl-3 pr-9 py-2 border border-slate-300 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                   />
@@ -3232,15 +3308,32 @@ export const RetailersView: React.FC<RetailersViewProps> = ({
                   required
                   minLength={6}
                   value={credConfirmPassword}
-                  onChange={(e) => setCredConfirmPassword(e.target.value)}
+                  onChange={(e) => {
+                    setCredConfirmPassword(e.target.value);
+                    setCredSuccess(null);
+                    setCredError(null);
+                    setIsCredsUnsaved(true);
+                  }}
                   placeholder="Re-enter password"
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 />
               </div>
 
-              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5 leading-relaxed">
-                Password is securely hashed. Plain-text passwords are never stored.
-              </p>
+              <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Password is securely hashed. Plain-text passwords are never stored.
+                </p>
+                {credPassword.length >= 6 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyLoginDetails}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedCreds ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCreds ? 'Copied' : 'Copy Details'}</span>
+                  </button>
+                )}
+              </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button

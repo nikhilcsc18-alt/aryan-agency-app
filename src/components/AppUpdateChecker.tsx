@@ -16,10 +16,12 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { Browser } from '@capacitor/browser';
+import { App as CapacitorApp } from '@capacitor/app';
 import { 
   performInAppUpdate, 
   isAutoUpdateEnabled, 
-  setAutoUpdateEnabled 
+  setAutoUpdateEnabled,
+  CURRENT_VERSION_CODE
 } from '../lib/appUpdateService';
 
 declare const __APP_VERSION__: string | undefined;
@@ -27,7 +29,7 @@ declare const __APP_VERSION__: string | undefined;
 // Current application version resolved from Vite build or package.json
 const CURRENT_APP_VERSION: string = 
   ((import.meta as any)?.env?.PACKAGE_VERSION) ||
-  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.3');
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.5');
 
 // Base URL resolution: in Capacitor/Android builds, resolve to the deployed public app URL via VITE_APP_URL,
 // falling back safely to the official origin or GitHub.
@@ -220,14 +222,19 @@ export const AppUpdateChecker: React.FC = () => {
           }
         }
 
-        if (isNewerVersion(remoteVersion, CURRENT_APP_VERSION)) {
+        const remoteVersionCode = Number(data?.versionCode) || 0;
+        const hasNewerVersion =
+          isNewerVersion(remoteVersion, CURRENT_APP_VERSION) ||
+          (remoteVersionCode > 0 && remoteVersionCode > CURRENT_VERSION_CODE);
+
+        if (hasNewerVersion) {
           setLatestVersion(`v${remoteVersion}`);
-          // Always prioritize the official domain APK URL: https://aryanagency.in/download/aryan-agency-app.apk
+          // Keep the official domain APK route (which auto-redirects to newer GitHub releases when needed),
+          // or honor an explicit HTTPS release URL returned by the server/GitHub API.
           let resolvedDownload = OFFICIAL_APK_DOWNLOAD_URL;
           if (rawDownload) {
             if (rawDownload.startsWith('http')) {
-              // Prefer official domain APK over raw GitHub release URLs
-              resolvedDownload = rawDownload.includes('github.com') ? OFFICIAL_APK_DOWNLOAD_URL : rawDownload;
+              resolvedDownload = rawDownload;
             } else {
               resolvedDownload = `${OFFICIAL_LIVE_DOMAIN}${rawDownload.startsWith('/') ? '' : '/'}${rawDownload}`;
             }
@@ -271,20 +278,48 @@ export const AppUpdateChecker: React.FC = () => {
 
     window.addEventListener('aryan_check_app_update', handleManualCheck);
 
-    // 2. Automatic check only once when app loads
+    const isDismissed = () => {
+      try {
+        return sessionStorage.getItem(SESSION_STORAGE_DISMISS_KEY) === 'true';
+      } catch {
+        return false;
+      }
+    };
+
+    // 2. Automatic check on load
     if (!hasCheckedRef.current) {
       hasCheckedRef.current = true;
-      try {
-        if (sessionStorage.getItem(SESSION_STORAGE_DISMISS_KEY) !== 'true') {
-          checkForUpdates(false);
-        }
-      } catch {
+      if (!isDismissed()) {
         checkForUpdates(false);
       }
     }
 
+    // 3. Re-check automatically whenever user returns to the app from background
+    const handleResumeCheck = () => {
+      if (document.visibilityState === 'visible' && !isDismissed()) {
+        checkForUpdates(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleResumeCheck);
+
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    try {
+      const isNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
+      if (isNative) {
+        CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive && !isDismissed()) {
+            checkForUpdates(false);
+          }
+        }).then((h) => {
+          appStateHandle = h;
+        }).catch(() => {});
+      }
+    } catch {}
+
     return () => {
       window.removeEventListener('aryan_check_app_update', handleManualCheck);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      appStateHandle?.remove().catch(() => {});
     };
   }, []);
 

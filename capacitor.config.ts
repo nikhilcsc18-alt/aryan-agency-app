@@ -4,6 +4,12 @@ const config: CapacitorConfig = {
   appId: 'com.aryanagency.app',
   appName: 'Apna Store',
   webDir: 'dist',
+  server: {
+    url: 'https://aryanagency.in',
+    cleartext: false,
+    allowNavigation: ['aryanagency.in', '*.aryanagency.in'],
+    errorPath: 'offline.html'
+  },
   plugins: {
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert']

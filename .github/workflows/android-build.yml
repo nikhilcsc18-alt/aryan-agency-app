@@ -15,7 +15,6 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -31,11 +30,16 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Get app version
+      - name: Compute & sync app version
         id: version
         run: |
           VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$(node -p "const [maj=1,min=0,pat=0]=require('./package.json').version.split('.').map(n=>parseInt(n,10)||0); maj*100+min*10+pat;")
           echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version_code=$VERSION_CODE" >> $GITHUB_OUTPUT
+          echo "Building Apna Store v$VERSION (versionCode $VERSION_CODE)"
+          sed -i -E "s/versionCode [0-9]+/versionCode $VERSION_CODE/" android/app/build.gradle
+          sed -i -E "s/versionName \"[^\"]+\"/versionName \"$VERSION\"/" android/app/build.gradle
 
       - name: Build web app
         env:
@@ -92,43 +96,33 @@ jobs:
             cp -f certs/production.keystore android/app/debug.keystore
             cp -f certs/production.keystore ~/.android/debug.keystore
           else
-            echo "================================================================================="
-            echo "FATAL: No consistent signing keystore found!"
-            echo "To maintain update compatibility and prevent INSTALL_FAILED_UPDATE_INCOMPATIBLE,"
-            echo "configure the following repository secret in GitHub:"
-            echo "  Repository: nikhilcsc18-alt/aryan-agency-app"
-            echo "  Path: Settings -> Secrets and variables -> Actions"
-            echo "  Secret Name: ANDROID_RELEASE_KEYSTORE_BASE64"
-            echo "================================================================================="
+            echo "FATAL: No consistent signing keystore found! Configure ANDROID_RELEASE_KEYSTORE_BASE64 in GitHub Actions Secrets to preserve in-place updates without uninstalling."
             exit 1
           fi
-
-          echo "Verifying keystore certificate fingerprint..."
           FP=$(keytool -list -v -keystore android/app/release.keystore -storepass "${KEYSTORE_PASSWORD:-AryanAgencyProd2026!}" 2>/dev/null | grep -i "SHA256:" | head -n 1 | awk '{print $2}' || true)
           echo "Found Certificate SHA256: $FP"
           echo "Expected Fingerprint:     $EXPECTED_FINGERPRINT"
-          if [ -n "$FP" ] && [ "$FP" != "$EXPECTED_FINGERPRINT" ]; then
-            echo "ERROR: Keystore signing fingerprint ($FP) does not match expected production fingerprint ($EXPECTED_FINGERPRINT)!"
+          if [ -z "$FP" ] || [ "$FP" != "$EXPECTED_FINGERPRINT" ]; then
+            echo "ERROR: Keystore signing fingerprint mismatch! Stopping build to prevent INSTALL_FAILED_UPDATE_INCOMPATIBLE on existing phones."
             exit 1
           fi
           echo "Keystore verified successfully."
 
-      - name: Build APK
+      - name: Build Signed Release APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'aryanagency' }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK Release File
         run: |
-          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp -f android/app/build/outputs/apk/release/app-release.apk aryan-agency-app.apk
-          else
-            cp -f android/app/build/outputs/apk/debug/app-debug.apk aryan-agency-app.apk
-          fi
+          cp -f android/app/build/outputs/apk/release/app-release.apk aryan-agency-app.apk
+          SIZE_MB=$(python3 -c "import os; print(f'{os.path.getsize(\"aryan-agency-app.apk\")/(1024*1024):.1f} MB')")
+          echo "APK size: $SIZE_MB"
+          echo "apk_size=$SIZE_MB" >> $GITHUB_ENV
 
       - name: Validate Release APK Integrity & Upgrade Compatibility
         env:
@@ -149,31 +143,42 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: Aryan Agency App v${{ steps.version.outputs.version }}
+          name: Apna Store App v${{ steps.version.outputs.version }}
           generate_release_notes: true
           make_latest: true
           files: aryan-agency-app.apk
 
-      - name: Update version.json on main
-        continue-on-error: true
+      - name: Update version.json, apk-meta.json, and website APK on main
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 || '5F:80:8D:01:C9:D1:6F:17:EA:71:1D:8E:2E:6B:40:74:14:CC:69:5D:7D:F3:F8:76:38:42:D2:54:3A:0D:AC:0E' }}
         run: |
           mkdir -p public/download
+          cp -f aryan-agency-app.apk public/download/aryan-agency-app.apk
           cat <<EOF > public/download/version.json
           {
             "version": "${{ steps.version.outputs.version }}",
+            "versionCode": ${{ steps.version.outputs.version_code }},
             "downloadUrl": "https://github.com/nikhilcsc18-alt/aryan-agency-app/releases/latest/download/aryan-agency-app.apk",
+            "apkUrl": "https://aryanagency.in/download/aryan-agency-app.apk",
+            "fileSize": "${{ env.apk_size }}",
             "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-            "releaseNotes": "Aryan Agency App v${{ steps.version.outputs.version }} release build."
+            "releaseNotes": "Apna Store v${{ steps.version.outputs.version }} — live auto-updating app shell."
+          }
+          EOF
+          cat <<EOF > public/download/apk-meta.json
+          {
+            "version": "${{ steps.version.outputs.version }}",
+            "versionCode": ${{ steps.version.outputs.version_code }},
+            "certSha256": "${EXPECTED_CERT_SHA256}"
           }
           EOF
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add public/download/version.json
-          git add -f android/app/debug.keystore || true
+          git add public/download/version.json public/download/apk-meta.json public/download/aryan-agency-app.apk
           if git diff --staged --quiet; then
-            echo "No changes in version.json"
+            echo "No changes in distribution files"
           else
-            git commit -m "chore(distribution): update version.json to v${{ steps.version.outputs.version }} [skip ci]" || true
-            git pull --rebase origin main || true
-            git push origin HEAD:main || true
+            git commit -m "chore(distribution): update APK and version.json to v${{ steps.version.outputs.version }} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
           fi

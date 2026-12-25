@@ -1,7 +1,8 @@
-/* Apna Store Service Worker — PWABuilder-compatible, safe for live APIs & Supabase auth */
-const CACHE_NAME = 'apna-store-pwa-v1';
+/* Apna Store Service Worker — Auto-updating, PWABuilder-compatible, safe for live APIs & Supabase auth */
+const CACHE_NAME = 'apna-store-pwa-v2';
 const APP_SHELL_URLS = [
   '/',
+  '/offline.html',
   '/manifest.webmanifest',
   '/icon.png',
   '/pwa-192x192.png',
@@ -50,7 +51,7 @@ self.addEventListener('fetch', (event) => {
   // Never intercept cross-origin requests (Supabase auth/DB, external CDNs/APIs)
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API routes, auth endpoints, manifest, or the service worker itself
+  // Never cache API routes, downloads, manifest, or the service worker itself
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/download/') ||
@@ -60,10 +61,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: network-first so updates appear immediately, with cached app shell fallback
+  // Navigation requests: network-first so updates appear immediately, with cached shell / offline fallback
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const copy = response.clone();
@@ -75,18 +76,40 @@ self.addEventListener('fetch', (event) => {
           const cached = await caches.match(request);
           if (cached) return cached;
           const shell = await caches.match('/');
-          return shell || Response.error();
+          if (shell) return shell;
+          const offline = await caches.match('/offline.html');
+          return offline || Response.error();
         })
     );
     return;
   }
 
-  // Same-origin static assets: stale-while-revalidate
-  const isStaticAsset =
-    url.pathname.startsWith('/assets/') ||
-    /\.(?:js|mjs|css|png|jpe?g|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname);
+  // App code bundles (JS/CSS): network-first so new deployments take effect immediately
+  const isCodeBundle = /\.(?:js|mjs|css)$/i.test(url.pathname);
+  if (isCodeBundle) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cached = await caches.match(request);
+          return cached || Response.error();
+        })
+    );
+    return;
+  }
 
-  if (isStaticAsset) {
+  // Static media/fonts: stale-while-revalidate for fast loading
+  const isMediaAsset =
+    url.pathname.startsWith('/assets/') ||
+    /\.(?:png|jpe?g|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname);
+
+  if (isMediaAsset) {
     event.respondWith(
       caches.match(request).then((cached) => {
         const networkFetch = fetch(request)

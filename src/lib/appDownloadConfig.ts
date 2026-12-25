@@ -43,22 +43,15 @@ export function getAppDownloadConfig(): AppDownloadConfig {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_APP_CONFIG;
     const parsed = JSON.parse(raw);
-    // If the cached URL was any previous mock or outdated URL, keep the permanent official domain APK route
+    // Keep official domain route unless a newer HTTPS release URL is configured
     if (
       !parsed.apkUrl ||
       parsed.apkUrl === '/downloads/aryan-agency-fmcg.apk' ||
-      parsed.apkUrl === '/download/aryan-agency-app.apk' ||
-      parsed.apkUrl?.includes('releases/latest/download') ||
-      parsed.apkUrl?.includes('github.com')
+      parsed.apkUrl === '/download/aryan-agency-app.apk'
     ) {
       parsed.apkUrl = DEFAULT_APP_CONFIG.apkUrl;
     }
-    // Auto-upgrade stale cached versions from previous testing
-    if (parsed.version === 'v1.3.0' || parsed.version === 'v1.3.1' || parsed.version === 'v1.3.2' || parsed.version === 'v1.3.3') {
-      parsed.version = DEFAULT_APP_CONFIG.version;
-      parsed.notes = DEFAULT_APP_CONFIG.notes;
-    }
-    return { ...DEFAULT_APP_CONFIG, ...parsed, packageName: 'com.aryanagency.app', apkUrl: DEFAULT_APP_CONFIG.apkUrl };
+    return { ...DEFAULT_APP_CONFIG, ...parsed, packageName: 'com.aryanagency.app' };
   } catch (err) {
     console.warn('[appDownloadConfig] Error reading config:', err);
     return DEFAULT_APP_CONFIG;

@@ -502,6 +502,7 @@ export const api = {
 
   async getRetailerCredentialsStatus(): Promise<{
     success: boolean;
+    error?: string;
     statusMap: Record<string, {
       hasLogin: boolean;
       mappedPhone?: string;
@@ -510,10 +511,32 @@ export const api = {
       updatedBy?: string;
     }>;
   }> {
-    return safeJsonFetch('/api/admin/retailers/credentials-status', {}, {
-      success: false,
-      statusMap: {}
-    });
+    try {
+      const res = await authFetch('/api/admin/retailers/credentials-status');
+      const text = await res.text();
+      const trimmed = text.trim();
+      if (!trimmed || trimmed.startsWith('<')) {
+        return { success: false, error: 'Could not reach server to check retailer login status.', statusMap: {} };
+      }
+      const parsed = JSON.parse(trimmed);
+      if (!res.ok || !parsed?.success) {
+        return {
+          success: false,
+          error: parsed?.error || `Unable to check login status (HTTP ${res.status}).`,
+          statusMap: {}
+        };
+      }
+      return {
+        success: true,
+        statusMap: parsed.statusMap || {}
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Unable to check retailer login status.',
+        statusMap: {}
+      };
+    }
   },
 
   async setRetailerCredentials(
@@ -523,6 +546,7 @@ export const api = {
     success: boolean;
     retailer?: Retailer;
     user?: User;
+    cloudSynced?: boolean;
     message?: string;
     error?: string;
   }> {
