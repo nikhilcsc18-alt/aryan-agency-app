@@ -19,6 +19,7 @@ import { Product, ProductPackingOption } from '../types';
 import { formatINR } from '../lib/api';
 import { ProductImage } from './ProductImage';
 import { getProductPackingOptions } from '../lib/packingUtils';
+import { isProductOutOfStock, isProductLowStock } from '../lib/stockUtils';
 
 interface B2BProductCardProps {
   product: Product;
@@ -68,8 +69,8 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
   const unitPrice = product.wholesalePricePiece || activePacking?.unitPrice || 0;
   const unitMrp = product.mrpPiece || activePacking?.unitMrp || 0;
 
-  const isLowStock = product.currentStockCases <= product.reorderLevelCases;
-  const isOutOfStock = product.currentStockCases <= 0;
+  const isOutOfStock = isProductOutOfStock(product);
+  const isLowStock = isProductLowStock(product);
 
   // Determine smart offer / scheme badge (Margin percentage removed per instruction)
   const getOfferBadge = () => {
@@ -165,16 +166,18 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
 
         {/* Product Image Stage - Pure White Background, Object-Fit Contain, No Forced Zoom/Crop */}
         <div className="h-36 sm:h-44 bg-white relative flex items-center justify-center p-2.5 sm:p-3 overflow-hidden border-b border-slate-100">
-          <ProductImage
-            src={product.imageUrl}
-            alt={product.name}
-            brand={product.brand}
-            category={product.category}
-            sku={product.sku}
-            objectFit="contain"
-            className="w-full h-full object-contain"
-            containerClassName="w-full h-full relative flex items-center justify-center bg-white"
-          />
+          <div className={`w-full h-full flex items-center justify-center ${isOutOfStock ? 'grayscale opacity-55' : ''}`}>
+            <ProductImage
+              src={product.imageUrl}
+              alt={product.name}
+              brand={product.brand}
+              category={product.category}
+              sku={product.sku}
+              objectFit="contain"
+              className="w-full h-full object-contain"
+              containerClassName="w-full h-full relative flex items-center justify-center bg-white"
+            />
+          </div>
 
           {/* Quick Admin Actions Overlay */}
           {isAdmin && (
@@ -316,6 +319,8 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
                     <Check className="w-3.5 h-3.5" />
                     <span>Added!</span>
                   </>
+                ) : isOutOfStock ? (
+                  <span>Out of Stock</span>
                 ) : (
                   <>
                     <ShoppingCart className="w-3.5 h-3.5" />

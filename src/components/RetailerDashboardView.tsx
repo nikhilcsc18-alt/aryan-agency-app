@@ -8,17 +8,13 @@ import {
   ShoppingCart,
   Plus,
   Minus,
-  Cookie,
-  Popcorn,
-  Sparkles,
-  Home as HomeIcon,
-  UtensilsCrossed,
   LayoutGrid,
   Copy,
   Check,
   TrendingUp,
   ThumbsUp,
-  BadgePercent
+  BadgePercent,
+  PackageX
 } from 'lucide-react';
 import {
   Order,
@@ -34,6 +30,12 @@ import {
 import { formatINR } from '../lib/api';
 import { ProductImage } from './ProductImage';
 import { BrandLogo } from './BrandLogos';
+import {
+  getStockCases,
+  getStockLoosePcs,
+  isProductOutOfStock,
+  isProductLowStock
+} from '../lib/stockUtils';
 
 interface RetailerDashboardViewProps {
   currentUser: AuthUser | null;
@@ -58,16 +60,47 @@ type CategoryKey = 'biscuits' | 'snacks' | 'personal_care' | 'home_care' | 'food
 interface CompactCategory {
   key: CategoryKey;
   label: string;
-  icon: React.ReactNode;
+  imageUrl: string;
+  fallbackBg: string;
 }
 
 const COMPACT_CATEGORIES: CompactCategory[] = [
-  { key: 'biscuits', label: 'Biscuits', icon: <Cookie className="w-5 h-5" /> },
-  { key: 'snacks', label: 'Snacks', icon: <Popcorn className="w-5 h-5" /> },
-  { key: 'personal_care', label: 'Personal Care', icon: <Sparkles className="w-5 h-5" /> },
-  { key: 'home_care', label: 'Home Care', icon: <HomeIcon className="w-5 h-5" /> },
-  { key: 'food', label: 'Food', icon: <UtensilsCrossed className="w-5 h-5" /> },
-  { key: 'others', label: 'Others', icon: <LayoutGrid className="w-5 h-5" /> }
+  {
+    key: 'biscuits',
+    label: 'Biscuits',
+    imageUrl: '/assets/categories/biscuits.jpg',
+    fallbackBg: 'from-amber-100 to-orange-100'
+  },
+  {
+    key: 'snacks',
+    label: 'Snacks',
+    imageUrl: '/assets/categories/snacks.jpg',
+    fallbackBg: 'from-yellow-100 to-amber-100'
+  },
+  {
+    key: 'personal_care',
+    label: 'Personal Care',
+    imageUrl: '/assets/categories/personal_care.jpg',
+    fallbackBg: 'from-sky-100 to-slate-100'
+  },
+  {
+    key: 'home_care',
+    label: 'Home Care',
+    imageUrl: '/assets/categories/home_care.jpg',
+    fallbackBg: 'from-cyan-100 to-blue-100'
+  },
+  {
+    key: 'food',
+    label: 'Food',
+    imageUrl: '/assets/categories/food.jpg',
+    fallbackBg: 'from-orange-100 to-amber-50'
+  },
+  {
+    key: 'others',
+    label: 'Others',
+    imageUrl: '/assets/categories/others.jpg',
+    fallbackBg: 'from-slate-100 to-stone-100'
+  }
 ];
 
 const BRAND_LOGOS_STORAGE_KEY = 'aryan_agency_custom_brand_logos';
@@ -149,15 +182,6 @@ function mapProductToCategory(product: Product): CategoryKey {
   return 'others';
 }
 
-function getStockCases(p: Product): number {
-  const direct = Number(p.currentStockCases) || 0;
-  if (direct > 0) return direct;
-  if (Array.isArray(p.batches) && p.batches.length > 0) {
-    return p.batches.reduce((sum, b) => sum + (Number(b.stockCases) || 0), 0);
-  }
-  return 0;
-}
-
 export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
   products = [],
   banners = [],
@@ -177,8 +201,13 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
   const [showAllOffers, setShowAllOffers] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [customLogos, setCustomLogos] = useState<Record<string, string>>({});
+  const [failedCatImgs, setFailedCatImgs] = useState<Record<string, boolean>>({});
+  const [activeOfferIdx, setActiveOfferIdx] = useState(0);
+  const [isOffersPaused, setIsOffersPaused] = useState(false);
 
   const brandScrollRef = useRef<HTMLDivElement>(null);
+  const offersScrollRef = useRef<HTMLDivElement>(null);
+  const offersResumeTimerRef = useRef<number | null>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -208,6 +237,101 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
   }, [banners]);
 
   const totalOffersCount = activeCoupons.length + activeBanners.length;
+
+  // Keep active slide index within range if offers change
+  useEffect(() => {
+    if (totalOffersCount === 0) {
+      setActiveOfferIdx(0);
+    } else if (activeOfferIdx >= totalOffersCount) {
+      setActiveOfferIdx(0);
+    }
+  }, [totalOffersCount, activeOfferIdx]);
+
+  // Smoothly scroll Special Offers carousel to a specific slide index
+  const scrollToOfferSlide = (idx: number) => {
+    const container = offersScrollRef.current;
+    if (!container) return;
+    const child = container.children[idx] as HTMLElement | undefined;
+    if (!child) return;
+    container.scrollTo({
+      left: Math.max(0, child.offsetLeft - container.offsetLeft),
+      behavior: 'smooth'
+    });
+    setActiveOfferIdx(idx);
+  };
+
+  // Auto-slide Special Offers carousel (pauses on hover, touch, modal open, or reduced motion)
+  useEffect(() => {
+    if (totalOffersCount <= 1 || isOffersPaused || showAllOffers) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setActiveOfferIdx((prev) => {
+        const next = (prev + 1) % totalOffersCount;
+        const container = offersScrollRef.current;
+        const child = container?.children[next] as HTMLElement | undefined;
+        if (container && child) {
+          container.scrollTo({
+            left: Math.max(0, child.offsetLeft - container.offsetLeft),
+            behavior: 'smooth'
+          });
+        }
+        return next;
+      });
+    }, 3500);
+
+    return () => window.clearInterval(timer);
+  }, [totalOffersCount, isOffersPaused, showAllOffers]);
+
+  useEffect(() => {
+    return () => {
+      if (offersResumeTimerRef.current !== null) {
+        window.clearTimeout(offersResumeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOffersTouchStart = () => {
+    if (offersResumeTimerRef.current !== null) {
+      window.clearTimeout(offersResumeTimerRef.current);
+      offersResumeTimerRef.current = null;
+    }
+    setIsOffersPaused(true);
+  };
+
+  const handleOffersTouchEnd = () => {
+    if (offersResumeTimerRef.current !== null) {
+      window.clearTimeout(offersResumeTimerRef.current);
+    }
+    offersResumeTimerRef.current = window.setTimeout(() => {
+      setIsOffersPaused(false);
+    }, 2500);
+  };
+
+  const handleOffersScroll = () => {
+    const container = offersScrollRef.current;
+    if (!container || container.children.length === 0) return;
+    const scrollLeft = container.scrollLeft;
+    let closestIdx = 0;
+    let closestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < container.children.length; i++) {
+      const child = container.children[i] as HTMLElement;
+      const dist = Math.abs(child.offsetLeft - container.offsetLeft - scrollLeft);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestIdx = i;
+      }
+    }
+    if (closestIdx !== activeOfferIdx) {
+      setActiveOfferIdx(closestIdx);
+    }
+  };
 
   // Dynamic scrolling brand list derived from real database products
   const brands = useMemo(() => {
@@ -270,6 +394,9 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
     });
 
     const scored = [...products].sort((a, b) => {
+      const outA = isProductOutOfStock(a) ? 1 : 0;
+      const outB = isProductOutOfStock(b) ? 1 : 0;
+      if (outA !== outB) return outA - outB;
       const fa = freq.get(a.id) || 0;
       const fb = freq.get(b.id) || 0;
       if (fb !== fa) return fb - fa;
@@ -287,6 +414,9 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
     const popularIds = new Set(popularProducts.slice(0, 6).map((p) => p.id));
     const remaining = products.filter((p) => !popularIds.has(p.id));
     const sorted = (remaining.length > 0 ? remaining : products).sort((a, b) => {
+      const outA = isProductOutOfStock(a) ? 1 : 0;
+      const outB = isProductOutOfStock(b) ? 1 : 0;
+      if (outA !== outB) return outA - outB;
       const ia = a.imageUrl ? 1 : 0;
       const ib = b.imageUrl ? 1 : 0;
       if (ib !== ia) return ib - ia;
@@ -362,6 +492,7 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
   };
 
   const handleAddClick = (product: Product) => {
+    if (isProductOutOfStock(product)) return;
     if (onAddToCart) {
       onAddToCart(product, 1);
     } else {
@@ -370,6 +501,9 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
   };
 
   const handleIncrement = (product: Product, currentCases: number) => {
+    const availCases = getStockCases(product);
+    if (isProductOutOfStock(product)) return;
+    if (availCases > 0 && currentCases >= availCases) return;
     if (onUpdateCartItem) {
       onUpdateCartItem(product.id, currentCases + 1, 0);
     } else {
@@ -391,40 +525,67 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
     const mrp = Number(product.mrpPiece) || 0;
     const casePrice = Number(product.casePrice) || piecePrice * (Number(product.piecesPerCase) || 1);
     const discountPct = mrp > piecePrice && mrp > 0 ? Math.round(((mrp - piecePrice) / mrp) * 100) : 0;
+    const availCases = getStockCases(product);
+    const availLoose = getStockLoosePcs(product);
+    const outOfStock = isProductOutOfStock(product);
+    const lowStock = isProductLowStock(product);
+    const atMaxCases = availCases > 0 && qty >= availCases;
+    const onlyLooseAvailable = !outOfStock && availCases === 0 && availLoose > 0;
 
     return (
       <article
         key={product.id}
-        className={`bg-white border border-slate-200 rounded-2xl p-2.5 flex flex-col justify-between transition-colors hover:border-[#0B132B]/25 ${
-          compactHorizontal ? 'w-[158px] sm:w-[180px] shrink-0' : 'w-full'
-        }`}
+        className={`bg-white border border-slate-200 rounded-2xl p-2.5 flex flex-col justify-between transition-colors ${
+          outOfStock ? 'opacity-90' : 'hover:border-[#0B132B]/25'
+        } ${compactHorizontal ? 'w-[158px] sm:w-[180px] shrink-0' : 'w-full'}`}
       >
         <div>
           {/* Product Image */}
           <div className="relative aspect-square w-full rounded-xl bg-slate-50 border border-slate-100 overflow-hidden mb-2">
-            <ProductImage
-              src={product.imageUrl}
-              alt={product.name}
-              brand={product.brand}
-              category={product.category}
-              sku={product.sku}
-              objectFit="contain"
-              className="w-full h-full object-contain p-1.5"
-              containerClassName="w-full h-full relative overflow-hidden bg-white flex items-center justify-center"
-            />
-            {discountPct > 0 && (
-              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-[#0B132B] text-[10px] font-bold tabular-nums leading-none">
-                {discountPct}% off
-              </span>
+            <div className={`w-full h-full ${outOfStock ? 'grayscale opacity-55' : ''}`}>
+              <ProductImage
+                src={product.imageUrl}
+                alt={product.name}
+                brand={product.brand}
+                category={product.category}
+                sku={product.sku}
+                objectFit="contain"
+                className="w-full h-full object-contain p-1.5"
+                containerClassName="w-full h-full relative overflow-hidden bg-white flex items-center justify-center"
+              />
+            </div>
+
+            {outOfStock ? (
+              <div className="absolute inset-0 bg-slate-900/35 flex items-center justify-center p-2 pointer-events-none">
+                <span className="px-2 py-1 rounded-lg bg-rose-700 text-white text-[10px] font-bold tracking-wide shadow-xs flex items-center gap-1 whitespace-nowrap">
+                  <PackageX className="w-3 h-3 shrink-0" />
+                  <span>Out of Stock</span>
+                </span>
+              </div>
+            ) : (
+              discountPct > 0 && (
+                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-[#0B132B] text-[10px] font-bold tabular-nums leading-none">
+                  {discountPct}% off
+                </span>
+              )
             )}
           </div>
 
-          {/* Quiet Unboxed Brand Metadata */}
-          {product.brand && (
-            <p className="text-[11px] font-medium text-slate-500 truncate leading-tight">
-              {product.brand}
-            </p>
-          )}
+          {/* Quiet Unboxed Brand Metadata + Stock Hint */}
+          <div className="flex items-center justify-between gap-1.5">
+            {product.brand ? (
+              <p className="text-[11px] font-medium text-slate-500 truncate leading-tight">
+                {product.brand}
+              </p>
+            ) : (
+              <span />
+            )}
+            {!outOfStock && lowStock && (
+              <span className="text-[10px] font-semibold text-amber-700 whitespace-nowrap tabular-nums shrink-0">
+                {availCases > 0 ? `${availCases} cs left` : `${availLoose} pcs`}
+              </span>
+            )}
+          </div>
 
           {/* Product Name */}
           <h3 className="text-xs font-semibold text-slate-900 line-clamp-2 min-h-[2rem] leading-snug mt-0.5">
@@ -454,8 +615,17 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
             </div>
           </div>
 
-          {/* Add to Cart / Quantity Stepper (min 36-40px comfortable tap target) */}
-          {qty > 0 ? (
+          {/* Add to Cart / Quantity Stepper / Out of Stock */}
+          {outOfStock ? (
+            <button
+              type="button"
+              disabled
+              className="h-9 w-full rounded-xl bg-slate-100 border border-slate-200 text-slate-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-not-allowed whitespace-nowrap"
+            >
+              <PackageX className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <span>Out of Stock</span>
+            </button>
+          ) : qty > 0 ? (
             <div className="h-9 w-full rounded-xl bg-[#0B132B] text-white flex items-center justify-between overflow-hidden">
               <button
                 type="button"
@@ -469,12 +639,26 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
               <button
                 type="button"
                 aria-label={`Increase quantity of ${product.name}`}
+                disabled={atMaxCases}
                 onClick={() => handleIncrement(product, qty)}
-                className="w-10 h-full flex items-center justify-center hover:bg-white/10 active:bg-white/20 cursor-pointer transition-colors"
+                className={`w-10 h-full flex items-center justify-center transition-colors ${
+                  atMaxCases
+                    ? 'opacity-40 cursor-not-allowed'
+                    : 'hover:bg-white/10 active:bg-white/20 cursor-pointer'
+                }`}
+                title={atMaxCases ? `Only ${availCases} cases available` : 'Add 1 more case'}
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
             </div>
+          ) : onlyLooseAvailable ? (
+            <button
+              type="button"
+              disabled
+              className="h-9 w-full rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold flex items-center justify-center cursor-not-allowed whitespace-nowrap"
+            >
+              {availLoose} loose pcs only
+            </button>
           ) : (
             <button
               type="button"
@@ -639,7 +823,15 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
             </button>
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar scroll-smooth snap-x">
+          <div
+            ref={offersScrollRef}
+            onMouseEnter={() => setIsOffersPaused(true)}
+            onMouseLeave={() => setIsOffersPaused(false)}
+            onTouchStart={handleOffersTouchStart}
+            onTouchEnd={handleOffersTouchEnd}
+            onScroll={handleOffersScroll}
+            className="flex gap-3 overflow-x-auto pb-1 no-scrollbar scroll-smooth snap-x snap-mandatory"
+          >
             {activeCoupons.map((coupon) => {
               const isCopied = copiedCode === coupon.code;
               const discountText =
@@ -650,7 +842,7 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
               return (
                 <div
                   key={coupon.id}
-                  className="snap-start shrink-0 w-[264px] sm:w-[290px] rounded-2xl bg-[#0B132B] text-white p-4 flex flex-col justify-between gap-3"
+                  className="snap-start shrink-0 w-[86%] sm:w-[300px] md:w-[320px] min-h-[140px] rounded-2xl bg-[#0B132B] text-white p-4 flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-1.5 text-[#F59E0B] text-xs font-semibold">
@@ -701,7 +893,7 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
                     onNavigateTab('products');
                   }
                 }}
-                className="snap-start shrink-0 w-[264px] sm:w-[290px] h-[140px] rounded-2xl relative overflow-hidden border border-slate-200 bg-[#0B132B] text-left cursor-pointer group"
+                className="snap-start shrink-0 w-[86%] sm:w-[300px] md:w-[320px] h-[140px] rounded-2xl relative overflow-hidden border border-slate-200 bg-[#0B132B] text-left cursor-pointer group"
               >
                 {banner.imageUrl && (
                   <img
@@ -722,10 +914,34 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
               </button>
             ))}
           </div>
+
+          {/* Slide Dots Indicator */}
+          {totalOffersCount > 1 && (
+            <div className="flex items-center justify-center gap-1.5 pt-0.5" role="tablist" aria-label="Offer slides">
+              {Array.from({ length: totalOffersCount }).map((_, idx) => {
+                const isActiveSlide = idx === activeOfferIdx;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActiveSlide}
+                    aria-label={`Show offer ${idx + 1}`}
+                    onClick={() => scrollToOfferSlide(idx)}
+                    className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                      isActiveSlide
+                        ? 'w-5 bg-[#F59E0B]'
+                        : 'w-1.5 bg-[#0B132B]/20 hover:bg-[#0B132B]/40'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
-      {/* 3. Compact Shop by Category Section (ONLY the 6 specified categories) */}
+      {/* 3. Compact Shop by Category Section (ONLY the 6 specified categories with photos) */}
       <section aria-label="Shop by category" className="space-y-2.5">
         <div className="flex items-center justify-between px-0.5">
           <h2 className="text-base font-bold text-[#0B132B] tracking-tight">Shop by Category</h2>
@@ -743,30 +959,45 @@ export const RetailerDashboardView: React.FC<RetailerDashboardViewProps> = ({
           {COMPACT_CATEGORIES.map((cat) => {
             const isActive = selectedCategory === cat.key;
             const count = categoryCounts[cat.key];
+            const imgFailed = Boolean(failedCatImgs[cat.key]);
+
             return (
               <button
                 key={cat.key}
                 id={`retailer-cat-${cat.key}`}
                 type="button"
                 onClick={() => handleSelectCategory(cat.key)}
-                className={`min-h-[76px] rounded-2xl border p-2.5 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer active:scale-[0.98] transition-colors ${
+                className={`rounded-2xl border p-1.5 flex flex-col items-center text-center cursor-pointer active:scale-[0.98] transition-all overflow-hidden ${
                   isActive
-                    ? 'bg-[#0B132B] border-[#0B132B] text-white'
+                    ? 'bg-[#0B132B] border-[#0B132B] ring-2 ring-[#F59E0B] text-white'
                     : 'bg-white border-slate-200 text-[#0B132B] hover:border-[#F59E0B]'
                 }`}
               >
-                <span
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    isActive ? 'bg-[#F59E0B] text-[#0B132B]' : 'bg-slate-100 text-[#0B132B]'
-                  }`}
+                <div
+                  className={`w-full aspect-square rounded-xl overflow-hidden bg-gradient-to-br ${cat.fallbackBg} relative`}
                 >
-                  {cat.icon}
-                </span>
-                <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
+                  {!imgFailed ? (
+                    <img
+                      src={cat.imageUrl}
+                      alt={cat.label}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedCatImgs((prev) => (prev[cat.key] ? prev : { ...prev, [cat.key]: true }))
+                      }
+                      className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-sm font-bold text-[#0B132B]/70">
+                      {cat.label.slice(0, 1)}
+                    </div>
+                  )}
+                </div>
+                <span className="text-[11px] font-bold leading-tight whitespace-nowrap mt-1.5 px-0.5">
                   {cat.label}
                 </span>
                 <span
-                  className={`text-[10px] tabular-nums leading-none ${
+                  className={`text-[10px] tabular-nums leading-none mt-0.5 mb-1 ${
                     isActive ? 'text-amber-300' : 'text-slate-400'
                   }`}
                 >

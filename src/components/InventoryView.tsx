@@ -17,6 +17,7 @@ import {
 import { Product, InventoryMovement } from '../types';
 import { formatINR } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { isProductOutOfStock, isProductLowStock } from '../lib/stockUtils';
 
 interface InventoryViewProps {
   products: Product[];
@@ -263,7 +264,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 {products
                   .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.sku.toLowerCase().includes(searchQuery.toLowerCase()))
                   .map((product) => {
-                    const isLow = product.currentStockCases <= product.reorderLevelCases;
+                    const isOut = isProductOutOfStock(product);
+                    const isLow = isProductLowStock(product);
                     const val = product.currentStockCases * product.casePrice;
 
                     return (
@@ -291,7 +293,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {formatINR(val)}
                         </td>
                         <td className="px-4 py-3 text-center">
-                          {isLow ? (
+                          {isOut ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                              Out of Stock
+                            </span>
+                          ) : isLow ? (
                             <span className="status-pill status-warning">
                               Low Stock
                             </span>
@@ -321,7 +327,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             {products
               .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.sku.toLowerCase().includes(searchQuery.toLowerCase()))
               .map((product) => {
-                const isLow = product.currentStockCases <= product.reorderLevelCases;
+                const isOut = isProductOutOfStock(product);
+                const isLow = isProductLowStock(product);
                 const val = product.currentStockCases * product.casePrice;
 
                 return (
@@ -336,9 +343,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {product.sku} • {product.piecesPerCase} pcs/case
                         </div>
                       </div>
-                      <span className={`status-pill text-[10px] ${isLow ? 'status-warning' : 'status-success'}`}>
-                        {isLow ? 'Low Stock' : 'Optimal'}
-                      </span>
+                      {isOut ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                          Out of Stock
+                        </span>
+                      ) : (
+                        <span className={`status-pill text-[10px] ${isLow ? 'status-warning' : 'status-success'}`}>
+                          {isLow ? 'Low Stock' : 'Optimal'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-xs">

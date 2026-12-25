@@ -43,6 +43,7 @@ import { B2BProductCard } from './B2BProductCard';
 import { BrandCategoryBar } from './BrandCategoryBar';
 import { BarcodeScannerModal, PRODUCT_BARCODE_MAP } from './BarcodeScannerModal';
 import { ProductImage } from './ProductImage';
+import { isProductOutOfStock, isProductLowStock } from '../lib/stockUtils';
 import { BrandLogo } from './BrandLogos';
 import { FMCG_PRODUCT_PRESETS, FMCGPresetProduct, compressImageFile } from '../lib/fmcgPresets';
 import { BulkProductAddModal } from './BulkProductAddModal';
@@ -742,7 +743,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {sortedProducts.map((product) => {
-                  const isLowStock = product.currentStockCases <= product.reorderLevelCases;
+                  const isOutOfStock = isProductOutOfStock(product);
+                  const isLowStock = isProductLowStock(product);
                   const marginPct = Math.round(((product.mrpPiece - product.wholesalePricePiece) / product.mrpPiece) * 100);
 
                   return (
@@ -800,17 +802,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                       <td className="px-4 py-3 text-center">
                         <div className="inline-flex flex-col items-center">
-                          <span className={`font-mono font-bold text-xs ${isLowStock ? 'text-amber-600' : 'text-slate-900'}`}>
+                          <span className={`font-mono font-bold text-xs ${isOutOfStock ? 'text-rose-700' : isLowStock ? 'text-amber-600' : 'text-slate-900'}`}>
                             {product.currentStockCases} cs
                           </span>
                           {product.currentStockLoosePcs > 0 && (
                             <span className="text-[10px] text-slate-500 font-mono">+{product.currentStockLoosePcs} pcs</span>
                           )}
-                          {isLowStock && (
+                          {isOutOfStock ? (
+                            <span className="mt-0.5 px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 text-[9px] font-bold">
+                              Out of Stock
+                            </span>
+                          ) : isLowStock ? (
                             <span className="mt-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
                               Low Stock
                             </span>
-                          )}
+                          ) : null}
                         </div>
                       </td>
 
