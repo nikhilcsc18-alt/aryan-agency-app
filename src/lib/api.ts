@@ -1626,7 +1626,17 @@ export const api = {
           supabaseService.createOrder(safeOrderData),
           timeoutPromise
         ]);
-        if (created) return created;
+        if (created) {
+          // Non-blocking relay: server fetches authoritative order from Supabase and sends signed webhook
+          if (created.id) {
+            void safeMutationFetch('/api/integrations/order-sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ orderId: created.id })
+            }).catch(() => {});
+          }
+          return created;
+        }
       } catch (e) {
         console.warn('Supabase createOrder fallback to local API:', e);
       }

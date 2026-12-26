@@ -6,6 +6,12 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { db, isSyntheticDemoProduct, normalizeIndianPhoneDigits } from './server/db';
+import {
+  createApnaBillBookRouter,
+  dispatchApnaBillBookWebhook,
+  fetchOrderByIdAuthoritative,
+  startApnaBillBookSyncWorker
+} from './server/apnaBillBookIntegration';
 import { parseNaturalLanguageOrder, generateFMCGInsights, lookupProductByBarcode } from './server/gemini';
 import { User, Product, Order, OrderItem, PaymentRecord, DeliveryRunSheet, Retailer, Salesman, ReportFilterOptions, ReportType, ReportPeriod, GstSubReportType, SalesmanVisit, StaffMember, StaffAttendance, StaffPayroll, Coupon, CouponRedemption, UpiDiscountConfig, PurchaseBill, PurchaseBillItem, SalesReturn, SalesReturnItem, InvoicePrintSettings } from './src/types';
 import { 
@@ -41,11 +47,22 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({
+  limit: '50mb',
+  verify: (req: any, _res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/integrations/')) {
+      req.rawBody = buf.toString('utf8');
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Enable CORS for mobile devices, Capacitor Android apps, and external browser origins
+// External server-to-server integration routes manage their own strict CORS allowlist.
 app.use((req, res, next) => {
+  if (req.path.startsWith('/api/integrations/')) {
+    return next();
+  }
   const origin = req.headers.origin;
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -564,6 +581,16 @@ async function authenticateRequest(req: any, res: any, next: any) {
     next();
   }
 }
+
+// Dedicated fail-closed external adapter for Apna Bill Book (isolated from app auth fallback)
+app.use(
+  '/api/integrations/apna-bill-book',
+  createApnaBillBookRouter({
+    supabaseServer,
+    supabaseAdminServer,
+    fetchProductsFromSupabase: (client) => fetchProductsFromSupabase(client)
+  })
+);
 
 // Global authentication resolution
 app.use(authenticateRequest);
@@ -5604,6 +5631,42 @@ app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer
   }
 
   res.json(saved);
+  void dispatchApnaBillBookWebhook('order.created', saved, undefined, {
+    sourcePath: 'api_orders',
+    skipIfAlreadySynced: true
+  }).catch(() => {});
+});
+
+// Safe server-side relay for orders saved directly from browser -> Supabase.
+// Never trusts order items/prices from client; fetches authoritative order from server/Supabase.
+app.post('/api/integrations/order-sync', requireRoles(['admin', 'salesman', 'accounts', 'retailer']), async (req, res) => {
+  const rawOrderId = String(req.body?.orderId || '').trim();
+  if (!rawOrderId || !/^[a-zA-Z0-9_-]{3,120}$/.test(rawOrderId)) {
+    return res.status(400).json({ error: 'Valid orderId is required.' });
+  }
+
+  const sbClient = getSupabaseWriteClient(req);
+  let order = await fetchOrderByIdAuthoritative(rawOrderId, sbClient);
+  if (!order && sbClient) {
+    // Brief retry for read-after-write replication lag
+    await new Promise(r => setTimeout(r, 400));
+    order = await fetchOrderByIdAuthoritative(rawOrderId, sbClient);
+  }
+  if (!order) {
+    return res.status(404).json({ error: 'Order not found yet for sync.' });
+  }
+
+  // Never trigger stock/ledger changes; only relay order as DRAFT / Pending Approval
+  const result = await dispatchApnaBillBookWebhook(
+    'order.created',
+    order,
+    { relayedFrom: 'supabase_browser' },
+    { sourcePath: 'supabase_browser', skipIfAlreadySynced: true }
+  );
+  return res.status(result.sent ? 200 : result.skipped ? 202 : 202).json({
+    queued: true,
+    ...result
+  });
 });
 
 app.put('/api/orders/:id/status', requireRoles(['admin', 'salesman', 'delivery', 'accounts']), (req, res) => {
@@ -5623,6 +5686,9 @@ app.put('/api/orders/:id/status', requireRoles(['admin', 'salesman', 'delivery',
     return res.status(404).json({ error: 'Order not found' });
   }
   res.json(updated);
+  void dispatchApnaBillBookWebhook('order.status_updated', updated, undefined, {
+    sourcePath: 'status_update'
+  }).catch(() => {});
 });
 
 app.delete('/api/orders/:id', requireRoles(['admin']), (req, res) => {
@@ -6398,6 +6464,10 @@ app.post('/api/billing/sales-invoice', requireRoles(['admin', 'accounts']), (req
 
     const freshOrder = db.getOrderById(savedOrder.id) || savedOrder;
     res.json({ order: freshOrder, payment: recordedPayment });
+    void dispatchApnaBillBookWebhook('order.created', freshOrder, undefined, {
+      sourcePath: 'billing_invoice',
+      skipIfAlreadySynced: true
+    }).catch(() => {});
   } catch (err: any) {
     console.error('[POST /api/billing/sales-invoice] Error:', err);
     res.status(500).json({ error: err?.message || 'Failed to generate sales invoice' });
@@ -6640,6 +6710,7 @@ async function startServer() {
           // Handled silently when running in network-isolated environments
         });
     }
+    startApnaBillBookSyncWorker();
   });
 
   if (PORT !== 3000) {
