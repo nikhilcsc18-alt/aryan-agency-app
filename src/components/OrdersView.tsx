@@ -18,10 +18,13 @@ import {
   MapPin,
   Trash2,
   Package,
-  ArrowRight
+  ArrowRight,
+  Send,
+  Loader2,
+  X
 } from 'lucide-react';
 import { Order, OrderStatus, Retailer } from '../types';
-import { formatINR } from '../lib/api';
+import { api, formatINR } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 
 interface OrdersViewProps {
@@ -48,6 +51,33 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedBeat, setSelectedBeat] = useState<string>('all');
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookTestResult, setWebhookTestResult] = useState<{
+    ok: boolean;
+    statusCode?: number;
+    externalOrderId?: string;
+    businessId?: string;
+    duplicate?: boolean;
+    error?: string;
+    responseSnippet?: string;
+  } | null>(null);
+
+  const handleTestOrderWebhook = async () => {
+    if (testingWebhook) return;
+    setTestingWebhook(true);
+    setWebhookTestResult(null);
+    try {
+      const result = await api.testApnaBillBookOrderWebhook();
+      setWebhookTestResult(result);
+    } catch (err: any) {
+      setWebhookTestResult({
+        ok: false,
+        error: err?.message || 'Failed to trigger test order webhook.'
+      });
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
 
   // Clean valid orders
   const validOrders = (orders || []).filter(order => Boolean(order && order.id && order.id !== 'null' && order.id !== 'undefined'));
@@ -185,7 +215,23 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
 
         {!isRetailer && (isSalesman || isAdmin) && (
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleTestOrderWebhook}
+                disabled={testingWebhook}
+                className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
+                title="Send a signed test order webhook payload to Apna Bill Book"
+              >
+                {testingWebhook ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 text-amber-600" />
+                )}
+                <span>{testingWebhook ? 'Sending...' : 'Test Order Webhook'}</span>
+              </button>
+            )}
             <button
               onClick={onOpenNewOrder}
               className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer"
@@ -196,6 +242,47 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Admin Test Order Webhook Result Banner */}
+      {isAdmin && webhookTestResult && (
+        <div
+          className={`p-3 rounded-lg border text-xs flex items-start justify-between gap-3 ${
+            webhookTestResult.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold flex items-center gap-1.5">
+              {webhookTestResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span>
+                {webhookTestResult.ok
+                  ? `Apna Bill Book Test Webhook sent (HTTP ${webhookTestResult.statusCode || 200})`
+                  : `Apna Bill Book Test Webhook failed${webhookTestResult.statusCode ? ` (HTTP ${webhookTestResult.statusCode})` : ''}`}
+              </span>
+            </div>
+            <div className="text-[11px] opacity-90 break-words">
+              {webhookTestResult.externalOrderId ? `Order ID: ${webhookTestResult.externalOrderId}` : ''}
+              {webhookTestResult.businessId ? ` • Business ID: ${webhookTestResult.businessId}` : ''}
+              {webhookTestResult.duplicate ? ' • Duplicate detected' : ''}
+              {webhookTestResult.error ? ` • ${webhookTestResult.error}` : ''}
+              {webhookTestResult.responseSnippet ? ` • Response: ${webhookTestResult.responseSnippet}` : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWebhookTestResult(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+            aria-label="Dismiss webhook test result"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Filters Toolbar */}
       <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-xs space-y-3">

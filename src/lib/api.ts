@@ -2360,6 +2360,34 @@ export const api = {
       body: JSON.stringify(settings)
     });
     return res?.settings || settings;
+  },
+
+  async testApnaBillBookOrderWebhook(): Promise<{
+    ok: boolean;
+    statusCode?: number;
+    externalOrderId?: string;
+    businessId?: string;
+    targetUrl?: string;
+    duplicate?: boolean;
+    skipped?: boolean;
+    error?: string;
+    responseSnippet?: string;
+  }> {
+    const res = await authFetch('/api/integrations/test-order-webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {
+        ok: false,
+        statusCode: res.status,
+        error: text.slice(0, 200) || `HTTP ${res.status}`
+      };
+    }
   }
 };
 

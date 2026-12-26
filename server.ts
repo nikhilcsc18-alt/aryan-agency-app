@@ -9,6 +9,7 @@ import { db, isSyntheticDemoProduct, normalizeIndianPhoneDigits } from './server
 import {
   createApnaBillBookRouter,
   dispatchApnaBillBookWebhook,
+  dispatchTestOrderWebhook,
   fetchOrderByIdAuthoritative,
   startApnaBillBookSyncWorker
 } from './server/apnaBillBookIntegration';
@@ -5667,6 +5668,36 @@ app.post('/api/integrations/order-sync', requireRoles(['admin', 'salesman', 'acc
     queued: true,
     ...result
   });
+});
+
+// Admin-only endpoint to trigger a live signed test order webhook to Apna Bill Book
+// without writing any order to the database or exposing any secret to the browser.
+app.post('/api/integrations/test-order-webhook', requireRoles(['admin']), async (req: any, res) => {
+  if (!['signed_bearer', 'signed_cookie', 'supabase'].includes(req.authSource)) {
+    return res.status(401).json({
+      ok: false,
+      error: 'Verified Admin session is required to trigger the test order webhook.'
+    });
+  }
+  try {
+    const result = await dispatchTestOrderWebhook();
+    return res.status(result.sent ? 200 : result.skipped ? 503 : 502).json({
+      ok: Boolean(result.sent),
+      statusCode: result.statusCode,
+      externalOrderId: result.externalOrderId,
+      businessId: result.businessId,
+      targetUrl: result.targetUrl,
+      duplicate: Boolean(result.duplicate),
+      skipped: Boolean(result.skipped),
+      error: result.error,
+      responseSnippet: result.responseSnippet
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      ok: false,
+      error: err?.message || 'Failed to dispatch test order webhook.'
+    });
+  }
 });
 
 app.put('/api/orders/:id/status', requireRoles(['admin', 'salesman', 'delivery', 'accounts']), (req, res) => {

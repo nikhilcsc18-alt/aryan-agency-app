@@ -1,0 +1,34 @@
+{
+  "retailerMappings": [],
+  "productMappings": [],
+  "processedCallbacks": [],
+  "webhookLogs": [
+    {
+      "id": "wlog_1798302354161_d978d6",
+      "timestamp": "2026-12-26T16:25:54.161Z",
+      "direction": "outbound",
+      "event": "integration.test",
+      "eventId": "evt_97cdef34-3699-4c93-936a-fa32346674e1",
+      "businessId": "1",
+      "target": "https://apna-bill-book.ai.studio/api/webhooks/apna-store/orders",
+      "statusCode": 200,
+      "success": true,
+      "duplicate": false,
+      "responseSnippet": "{\"received\":true,\"outcome\":\"HELD_UNMAPPED_PARTY\",\"externalOrderId\":\"TEST-ORDER-1798302353906\",\"logId\":9}"
+    },
+    {
+      "id": "wlog_1798302342183_9087ee",
+      "timestamp": "2026-12-26T16:25:42.183Z",
+      "direction": "outbound",
+      "event": "integration.test",
+      "eventId": "evt_38016f01-2af5-45db-9f47-8d1c8c562700",
+      "businessId": "1",
+      "target": "https://apna-bill-book.ai.studio/api/webhooks/apna-store/orders",
+      "statusCode": 200,
+      "success": true,
+      "duplicate": false,
+      "responseSnippet": "{\"received\":true,\"outcome\":\"HELD_UNMAPPED_PARTY\",\"externalOrderId\":\"TEST-ORDER-1798302341741\",\"logId\":8}"
+    }
+  ],
+  "syncQueue": []
+}

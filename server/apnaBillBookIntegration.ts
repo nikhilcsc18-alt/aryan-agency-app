@@ -135,12 +135,14 @@ function getConfiguredWebhookSecret(): string {
   return (process.env.APNA_BILLBOOK_WEBHOOK_SECRET || '').trim();
 }
 
+const DEFAULT_APNA_BILLBOOK_WEBHOOK_URL = 'https://apna-bill-book.ai.studio/api/webhooks/apna-store/orders';
+
 function getConfiguredWebhookUrl(): string {
-  return (process.env.APNA_BILLBOOK_WEBHOOK_URL || '').trim();
+  return (process.env.APNA_BILLBOOK_WEBHOOK_URL || '').trim() || DEFAULT_APNA_BILLBOOK_WEBHOOK_URL;
 }
 
 export function getConfiguredBusinessId(): string {
-  const raw = (process.env.APNA_BILLBOOK_BUSINESS_ID || '').trim();
+  const raw = (process.env.APNA_BUSINESS_ID || process.env.APNA_BILLBOOK_BUSINESS_ID || '').trim();
   return raw || '1';
 }
 
@@ -695,6 +697,141 @@ function serializeOrderForAdapter(order: Order) {
   return buildOrderAdapterPayload(order, 'order.created').payload;
 }
 
+function formatOrderDateYYYYMMDD(raw?: string): string {
+  if (raw) {
+    const trimmed = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      return trimmed.slice(0, 10);
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    }
+  }
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function normalizeUnitCode(raw?: string): string {
+  const cleaned = String(raw || '').trim().toUpperCase();
+  if (!cleaned || cleaned === 'PC' || cleaned === 'PIECE' || cleaned === 'PIECES' || cleaned === 'PCS') {
+    return 'PCS';
+  }
+  return cleaned;
+}
+
+function extractTenDigitMobile(raw?: string): string {
+  const normalized = normalizeIndianPhoneDigits(raw || '');
+  if (normalized && normalized.length >= 10) {
+    return normalized.slice(-10);
+  }
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+export interface ExactWebhookOrderItem {
+  productId: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  rate: number;
+  discountPercent: number;
+  gstRate: number;
+}
+
+export interface ExactWebhookOrderPayload {
+  externalOrderId: string;
+  orderDate: string;
+  retailerId: string;
+  retailerName: string;
+  retailerMobile: string;
+  retailerAddress: string;
+  notes: string;
+  items: ExactWebhookOrderItem[];
+}
+
+export function buildExactWebhookOrderPayload(order: Order): ExactWebhookOrderPayload {
+  const allProducts = db.getProducts();
+  const items: ExactWebhookOrderItem[] = (order.items || []).map(item => {
+    const catalogProd = allProducts.find(p => p.id === item.productId);
+    const ppc = Math.max(1, Number(catalogProd?.piecesPerCase || 1));
+    const cases = Math.max(0, Number(item.cases) || 0);
+    const loosePcs = Math.max(0, Number(item.loosePcs) || 0);
+    const explicitTotalPieces = Number(item.totalPieces) || 0;
+    const explicitQty = Number((item as any).quantity) || 0;
+    const quantity = explicitTotalPieces > 0
+      ? explicitTotalPieces
+      : cases * ppc + loosePcs > 0
+        ? cases * ppc + loosePcs
+        : explicitQty > 0
+          ? explicitQty
+          : 0;
+
+    const grossAmount = Number(item.grossAmount) || 0;
+    const rate = Number(item.unitPrice ?? (item as any).unitPricePiece ?? (item as any).rate ?? catalogProd?.wholesalePricePiece) ||
+      (quantity > 0 ? +(grossAmount / quantity).toFixed(2) : 0);
+
+    const rawDiscountPct = Number((item as any).discountPercent);
+    const discountAmount = Number(item.discountAmount) || 0;
+    const baseAmount = grossAmount > 0 ? grossAmount : quantity * rate;
+    const discountPercent = Number.isFinite(rawDiscountPct) && rawDiscountPct > 0
+      ? Math.min(100, +rawDiscountPct.toFixed(2))
+      : baseAmount > 0 && discountAmount > 0
+        ? Math.min(100, +((discountAmount / baseAmount) * 100).toFixed(2))
+        : 0;
+
+    return {
+      productId: String(item.productId || ''),
+      sku: String(item.sku || catalogProd?.sku || ''),
+      name: String(item.productName || (item as any).name || catalogProd?.name || 'Product'),
+      quantity,
+      unit: normalizeUnitCode((item as any).unit || catalogProd?.unit),
+      rate: +rate.toFixed(2),
+      discountPercent,
+      gstRate: Number(item.gstRate ?? catalogProd?.gstRate) || 0
+    };
+  });
+
+  return {
+    externalOrderId: String(order.id).trim(),
+    orderDate: formatOrderDateYYYYMMDD(order.orderDate),
+    retailerId: String(order.retailerId || ''),
+    retailerName: String(order.retailerName || ''),
+    retailerMobile: extractTenDigitMobile(order.retailerPhone),
+    retailerAddress: String(order.retailerAddress || ''),
+    notes: String(order.notes || ''),
+    items
+  };
+}
+
+export function buildTestWebhookOrderPayload(externalOrderId?: string): ExactWebhookOrderPayload {
+  const sampleId = externalOrderId && externalOrderId.trim()
+    ? externalOrderId.trim()
+    : `TEST-ORDER-${Date.now()}`;
+  const firstProduct = db.getProducts()[0];
+  return {
+    externalOrderId: sampleId,
+    orderDate: formatOrderDateYYYYMMDD(),
+    retailerId: 'TEST-RETAILER-001',
+    retailerName: 'Test Retailer (Apna Store)',
+    retailerMobile: '9999999999',
+    retailerAddress: 'Test Address, Apna Store Verification',
+    notes: 'Test order webhook triggered by Apna Store Admin',
+    items: [
+      {
+        productId: String(firstProduct?.id || 'TEST-PROD-001'),
+        sku: String(firstProduct?.sku || 'TEST-SKU-001'),
+        name: String(firstProduct?.name || 'Test FMCG Product'),
+        quantity: 1,
+        unit: normalizeUnitCode(firstProduct?.unit || 'PCS'),
+        rate: Number(firstProduct?.wholesalePricePiece) > 0 ? +Number(firstProduct.wholesalePricePiece).toFixed(2) : 100,
+        discountPercent: 0,
+        gstRate: Number(firstProduct?.gstRate) >= 0 ? Number(firstProduct?.gstRate ?? 18) : 18
+      }
+    ]
+  };
+}
+
 function mapSupabaseOrderRow(row: any): Order {
   return {
     id: row.id,
@@ -973,22 +1110,11 @@ export async function dispatchApnaBillBookWebhook(
     };
   }
 
-  const payloadObj = built
-    ? built.payload
-    : {
-        event,
-        eventId,
-        businessId: Number.isFinite(Number(businessId)) ? Number(businessId) : businessId,
-        source: 'apna_store',
-        status: 'DRAFT',
-        approvalStatus: 'pending_approval',
-        stockAction: 'none',
-        ledgerAction: 'none',
-        applyStockEffect: false,
-        applyLedgerEffect: false,
-        data: null,
-        ...(extra ? { meta: extra } : {})
-      };
+  const payloadObj = isOrderEvent && order
+    ? buildExactWebhookOrderPayload(order)
+    : buildTestWebhookOrderPayload(
+        typeof extra?.externalOrderId === 'string' ? extra.externalOrderId : undefined
+      );
 
   // Compute HMAC-SHA256 strictly over the exact raw JSON body string
   const rawBody = JSON.stringify(payloadObj);
@@ -1149,6 +1275,19 @@ export async function dispatchApnaBillBookWebhook(
       error: msg
     };
   }
+}
+
+export async function dispatchTestOrderWebhook() {
+  const testExternalOrderId = `TEST-ORDER-${Date.now()}`;
+  const result = await dispatchApnaBillBookWebhook('integration.test', null, {
+    externalOrderId: testExternalOrderId,
+    message: 'Apna Store Admin test order webhook'
+  });
+  return {
+    ...result,
+    externalOrderId: result.externalOrderId || testExternalOrderId,
+    targetUrl: getConfiguredWebhookUrl()
+  };
 }
 
 export async function processDueRetries(forceAll = false): Promise<{
