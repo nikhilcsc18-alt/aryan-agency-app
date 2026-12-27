@@ -373,60 +373,147 @@ export const RetailerOrderStatusModal: React.FC<RetailerOrderStatusModalProps> =
             {liveOrder.status !== 'cancelled' ? (
               <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-[#0B132B] uppercase tracking-wider">
-                    Order Tracking
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-bold text-[#0B132B] uppercase tracking-wider">
+                      Order Tracking
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                      Step {currentStep} / 5
+                    </span>
+                  </div>
                   <span className="text-[10px] text-slate-400">
                     Updated {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 </div>
 
-                {/* Animated horizontal progress bar */}
-                <div className="relative px-2">
-                  <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                {/* Animated Road Progress Track with Traveling Delivery Van */}
+                <div className="relative pt-6 pb-2 px-2">
+                  {/* Traveling van indicator positioned smoothly along progressPercent */}
+                  <motion.div
+                    initial={{ left: '0%' }}
+                    animate={{ left: `${Math.min(92, Math.max(4, progressPercent))}%` }}
+                    transition={{ type: 'spring', stiffness: 70, damping: 16, delay: 0.15 }}
+                    className="absolute top-0 -translate-x-1/2 z-10 flex flex-col items-center"
+                  >
                     <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${progressPercent}%` }}
-                      transition={{ duration: 0.9, ease: 'easeOut', delay: 0.15 }}
-                      className="h-full rounded-full bg-gradient-to-r from-[#F59E0B] via-emerald-500 to-emerald-600"
+                      animate={liveOrder.status === 'delivered' ? { scale: [1, 1.12, 1] } : { y: [0, -2.5, 0] }}
+                      transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shadow-md border-2 border-white ${
+                        liveOrder.status === 'delivered'
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-[#0B132B] text-[#F59E0B]'
+                      }`}
+                    >
+                      {liveOrder.status === 'delivered' ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        <Truck className="w-3.5 h-3.5" />
+                      )}
+                    </motion.div>
+                  </motion.div>
+
+                  {/* Road surface */}
+                  <div className="relative h-2.5 w-full bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
+                    {/* Moving dashed lane stripes */}
+                    <div
+                      className="absolute inset-0 opacity-40"
+                      style={{
+                        backgroundImage:
+                          'repeating-linear-gradient(90deg, transparent, transparent 8px, #94a3b8 8px, #94a3b8 14px)'
+                      }}
                     />
+                    {/* Animated gradient fill */}
+                    <motion.div
+                      initial={{ width: '0%' }}
+                      animate={{ width: `${progressPercent}%` }}
+                      transition={{ duration: 1.0, ease: 'easeOut', delay: 0.15 }}
+                      className="relative h-full rounded-full bg-gradient-to-r from-[#F59E0B] via-emerald-400 to-emerald-600"
+                    >
+                      {/* Shimmer sweep along active progress bar */}
+                      {liveOrder.status !== 'delivered' && (
+                        <motion.span
+                          animate={{ x: ['-100%', '220%'] }}
+                          transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+                          className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/55 to-transparent"
+                        />
+                      )}
+                    </motion.div>
+                  </div>
+
+                  {/* Step stop dots under track */}
+                  <div className="flex items-center justify-between mt-1.5 px-0.5 text-[9px] font-bold text-slate-400">
+                    {ORDER_STEPS.map((s) => (
+                      <span
+                        key={s.key}
+                        className={`transition-colors ${
+                          currentStep > s.step
+                            ? 'text-emerald-600'
+                            : currentStep === s.step
+                              ? 'text-[#0B132B]'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {s.label.replace('Order ', '')}
+                      </span>
+                    ))}
                   </div>
                 </div>
 
-                {/* Vertical step timeline (super clean on mobile!) */}
-                <div className="space-y-2.5 pt-1">
+                {/* Vertical step timeline with animated vertical connector lines */}
+                <div className="relative pt-1">
                   {ORDER_STEPS.map((step, idx) => {
                     const isCompleted = currentStep > step.step;
                     const isCurrent = currentStep === step.step;
+                    const isLast = idx === ORDER_STEPS.length - 1;
                     const StepIcon = step.Icon;
                     return (
                       <motion.div
                         key={step.key}
-                        initial={{ x: -10, opacity: 0 }}
+                        initial={{ x: -12, opacity: 0 }}
                         animate={{ x: 0, opacity: 1 }}
-                        transition={{ delay: 0.12 + idx * 0.06 }}
-                        className="flex items-center justify-between gap-3"
+                        transition={{ delay: 0.1 + idx * 0.08, type: 'spring', stiffness: 180, damping: 20 }}
+                        className={`relative flex items-start justify-between gap-3 ${isLast ? '' : 'pb-4'}`}
                       >
+                        {/* Vertical connector line linking this step to the next */}
+                        {!isLast && (
+                          <div className="absolute left-4 top-8 bottom-0 w-0.5 -translate-x-1/2 bg-slate-200 overflow-hidden rounded-full">
+                            <motion.div
+                              initial={{ height: '0%' }}
+                              animate={{
+                                height: isCompleted ? '100%' : isCurrent ? '55%' : '0%'
+                              }}
+                              transition={{ duration: 0.65, delay: 0.18 + idx * 0.1, ease: 'easeOut' }}
+                              className={`w-full rounded-full ${
+                                isCompleted
+                                  ? 'bg-emerald-500'
+                                  : 'bg-gradient-to-b from-[#F59E0B] to-amber-200'
+                              }`}
+                            />
+                          </div>
+                        )}
+
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="relative flex items-center justify-center shrink-0">
                             {isCurrent && (
                               <motion.span
-                                animate={{ scale: [1, 1.45, 1], opacity: [0.6, 0, 0.6] }}
-                                transition={{ duration: 1.8, repeat: Infinity }}
-                                className="absolute w-8 h-8 rounded-full bg-[#F59E0B]/40"
+                                animate={{ scale: [1, 1.5, 1], opacity: [0.65, 0, 0.65] }}
+                                transition={{ duration: 1.6, repeat: Infinity }}
+                                className="absolute w-8 h-8 rounded-full bg-[#F59E0B]/45"
                               />
                             )}
-                            <div
-                              className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                            <motion.div
+                              animate={isCurrent ? { scale: [1, 1.06, 1] } : { scale: 1 }}
+                              transition={isCurrent ? { duration: 1.6, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                              className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-colors z-10 ${
                                 isCompleted
                                   ? 'bg-emerald-500 text-white shadow-xs'
                                   : isCurrent
-                                    ? 'bg-[#0B132B] text-[#F59E0B] ring-2 ring-[#F59E0B]/50 shadow-sm'
-                                    : 'bg-slate-100 text-slate-400'
+                                    ? 'bg-[#0B132B] text-[#F59E0B] ring-2 ring-[#F59E0B]/60 shadow-sm'
+                                    : 'bg-slate-100 text-slate-400 border border-slate-200'
                               }`}
                             >
                               <StepIcon className="w-4 h-4" />
-                            </div>
+                            </motion.div>
                           </div>
 
                           <div className="min-w-0">
@@ -439,20 +526,35 @@ export const RetailerOrderStatusModal: React.FC<RetailerOrderStatusModalProps> =
                             }`}>
                               {step.label}
                             </div>
-                            <div className="text-[11px] text-slate-500 truncate">
-                              {step.sublabel}
+                            <div className={`text-[11px] truncate ${isCurrent ? 'text-slate-600 font-medium' : 'text-slate-400'}`}>
+                              {isCurrent && step.key === 'dispatched'
+                                ? 'Delivery van aapke store ki taraf nikal chuki hai'
+                                : step.sublabel}
                             </div>
                           </div>
                         </div>
 
                         {isCompleted && (
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                          <motion.span
+                            initial={{ scale: 0.8, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0 mt-1"
+                          >
                             Done
-                          </span>
+                          </motion.span>
                         )}
                         {isCurrent && (
-                          <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full shrink-0 animate-pulse">
-                            Active
+                          <motion.span
+                            animate={{ opacity: [1, 0.65, 1] }}
+                            transition={{ duration: 1.4, repeat: Infinity }}
+                            className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full shrink-0 mt-1"
+                          >
+                            In Progress
+                          </motion.span>
+                        )}
+                        {!isCompleted && !isCurrent && (
+                          <span className="text-[10px] font-medium text-slate-400 px-2 py-0.5 shrink-0 mt-1">
+                            Pending
                           </span>
                         )}
                       </motion.div>

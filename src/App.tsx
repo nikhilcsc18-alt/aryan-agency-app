@@ -30,6 +30,7 @@ import { NotificationPanel } from './components/NotificationPanel';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { RetailerVerificationPendingModal } from './components/RetailerVerificationPendingModal';
 import { RetailerVerificationDashboard } from './components/RetailerVerificationDashboard';
+import { syncDistributorSettingsFromServer } from './lib/settings';
 import { UpiConnectModal } from './components/UpiConnectModal';
 import { ReportsView } from './components/ReportsView';
 import { CatalogueView } from './components/CatalogueView';
@@ -176,6 +177,7 @@ function MainApp() {
       // Fetch promotional offers & banners non-blocking so startup splash stays fast
       api.getBanners().then(b => setBanners(b || [])).catch(() => {});
       api.getCoupons().then(c => setCoupons(c || [])).catch(() => {});
+      void syncDistributorSettingsFromServer(true);
       if (currentUser?.role !== 'retailer') {
         api.getVisits().then(v => setVisits(v || [])).catch(() => {});
       }
@@ -400,14 +402,15 @@ function MainApp() {
       }
 
       const netLine = Math.max(0, lineGross - discount);
-      const taxable = +(netLine / (1 + p.gstRate / 100)).toFixed(2);
-      const gst = +(netLine - taxable).toFixed(2);
-      const halfGst = +(gst / 2).toFixed(2);
+      // GST disabled on customer orders per distributor instruction
+      const taxable = +netLine.toFixed(2);
+      const gst = 0;
+      const halfGst = 0;
 
       grossSubtotal += lineGross;
       totalDiscount += discount;
       totalTaxable += taxable;
-      totalTax += gst;
+      totalTax += 0;
 
       return {
         productId: p.id,
@@ -416,7 +419,7 @@ function MainApp() {
         brand: p.brand,
         category: p.category,
         hsnCode: p.hsnCode,
-        gstRate: p.gstRate,
+        gstRate: 0,
         cases: item.cases,
         loosePcs: item.loosePcs,
         totalPieces,
@@ -436,10 +439,11 @@ function MainApp() {
     });
 
     const deliveryCharge = Number(paymentDetails?.deliveryCharge || 0);
-    const mdrCharge = Number(paymentDetails?.mdrCharge || 0);
+    // Govt did not implement 0.4% MDR — always ₹0
+    const mdrCharge = 0;
     const finalBillAmount = paymentDetails?.grandTotal !== undefined
       ? paymentDetails.grandTotal
-      : Math.round(grossSubtotal - totalDiscount + deliveryCharge + mdrCharge);
+      : Math.round(grossSubtotal - totalDiscount + deliveryCharge);
 
     // Map payment modes & statuses
     const mode = paymentDetails?.paymentMode || 'cod';
@@ -493,9 +497,6 @@ function MainApp() {
 
     if (deliveryCharge > 0) {
       orderRemarks += ` [Delivery: ₹${deliveryCharge}]`;
-    }
-    if (mdrCharge > 0) {
-      orderRemarks += ` [Govt MDR: ₹${mdrCharge}]`;
     }
     if (paymentDetails?.couponCode) {
       orderRemarks += ` [Coupon: ${paymentDetails.couponCode} (-₹${(paymentDetails.couponDiscount || 0).toFixed(2)})]`;

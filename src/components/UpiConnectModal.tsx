@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { formatINR, api } from '../lib/api';
-import { DistributorSettings, getDistributorSettings, saveDistributorSettings } from '../lib/settings';
+import { DistributorSettings, INDIAN_BANKS, getDistributorSettings, saveDistributorSettings, syncDistributorSettingsFromServer } from '../lib/settings';
 import { Payment, Retailer, User } from '../types';
 
 interface UpiConnectModalProps {
@@ -44,18 +44,7 @@ interface UpiConnectModalProps {
   initialRetailerId?: string;
 }
 
-const SUPPORTED_BANKS = [
-  { id: 'sbi', name: 'State Bank of India', ifscPrefix: 'SBIN', popularHandles: ['@oksbi', '@sbi', '@upi'] },
-  { id: 'hdfc', name: 'HDFC Bank', ifscPrefix: 'HDFC', popularHandles: ['@okhdfcbank', '@hdfcbank', '@upi'] },
-  { id: 'icici', name: 'ICICI Bank', ifscPrefix: 'ICIC', popularHandles: ['@okicici', '@icici', '@upi'] },
-  { id: 'axis', name: 'Axis Bank', ifscPrefix: 'UTIB', popularHandles: ['@okaxis', '@axisbank', '@upi'] },
-  { id: 'paytm', name: 'Paytm Payments Bank', ifscPrefix: 'PYTM', popularHandles: ['@paytm', '@ptsbi'] },
-  { id: 'pnb', name: 'Punjab National Bank', ifscPrefix: 'PUNB', popularHandles: ['@pnb', '@upi'] },
-  { id: 'bob', name: 'Bank of Baroda', ifscPrefix: 'BARB', popularHandles: ['@barodampay', '@upi'] },
-  { id: 'kotak', name: 'Kotak Mahindra Bank', ifscPrefix: 'KKBK', popularHandles: ['@kotak', '@upi'] },
-  { id: 'canara', name: 'Canara Bank', ifscPrefix: 'CNRB', popularHandles: ['@canarabank', '@upi'] },
-  { id: 'yes', name: 'Yes Bank (PhonePe Node)', ifscPrefix: 'YESB', popularHandles: ['@ybl', '@ibl', '@axl'] }
-];
+const SUPPORTED_BANKS = INDIAN_BANKS;
 
 export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
   isOpen,
@@ -138,30 +127,48 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
 
-  // Sync settings when opened
+  // Sync settings from local cache immediately and then fetch latest live settings from server
   useEffect(() => {
-    if (isOpen) {
-      const currentSettings = getDistributorSettings();
-      setSettings(currentSettings);
-      setVpaInput(currentSettings.upiVpa || 'aryanagency@upi');
-      setPayeeNameInput(currentSettings.upiPayeeName || 'Aryan Agency FMCG Distribution');
-      setSelectedBank(currentSettings.upiBankName || 'State Bank of India');
-      setAccountNumber(currentSettings.upiAccountNumber || '••••4109');
-      setIfscCode(currentSettings.upiIfscCode || 'SBIN0000612');
-      setSoundboxEnabled(currentSettings.soundboxEnabled ?? true);
-      setAutoVerifyLedger(currentSettings.upiAutoVerify ?? true);
+    if (!isOpen) return;
+    let cancelled = false;
 
-      if (safeInitialAmount) {
-        setPaymentAmount(safeInitialAmount);
-      } else if (defaultTargetRetailer?.currentOutstanding) {
-        setPaymentAmount(defaultTargetRetailer.currentOutstanding);
-      }
+    const applySettingsToForm = (s: DistributorSettings) => {
+      setSettings(s);
+      setVpaInput(s.upiVpa || 'aryanagency@upi');
+      setPayeeNameInput(s.upiPayeeName || 'Aryan Agency FMCG Distribution');
+      setSelectedBank(s.upiBankName || 'State Bank of India');
+      setAccountNumber(s.upiAccountNumber || '••••4109');
+      setIfscCode(s.upiIfscCode || 'SBIN0000612');
+      setSoundboxEnabled(s.soundboxEnabled ?? true);
+      setAutoVerifyLedger(s.upiAutoVerify ?? true);
+    };
 
-      if (safeInitialRetailerId) {
-        setSelectedRetailerId(safeInitialRetailerId);
+    applySettingsToForm(getDistributorSettings());
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+
+    void syncDistributorSettingsFromServer(true).then((fresh) => {
+      if (!cancelled && fresh) {
+        applySettingsToForm(fresh);
       }
+    });
+
+    if (safeInitialAmount) {
+      setPaymentAmount(safeInitialAmount);
+    } else if (defaultTargetRetailer?.currentOutstanding) {
+      setPaymentAmount(defaultTargetRetailer.currentOutstanding);
     }
+
+    if (safeInitialRetailerId) {
+      setSelectedRetailerId(safeInitialRetailerId);
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, safeInitialAmount, safeInitialRetailerId, defaultTargetRetailer]);
 
   // Construct Dynamic UPI URI
@@ -290,35 +297,59 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
     }
   };
 
-  // Save UPI Configuration
+  // Save UPI Configuration to server first, then update live local cache
   const handleSaveUpiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updatedSettings = saveDistributorSettings({
-      upiVpa: vpaInput.trim(),
-      upiPayeeName: payeeNameInput.trim(),
-      upiBankName: selectedBank,
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+
+    const cleanVpa = vpaInput.trim();
+    const cleanPayee = payeeNameInput.trim();
+    if (!cleanVpa || !cleanVpa.includes('@') || /\s/.test(cleanVpa)) {
+      setSaveErrorMsg('Please enter a valid UPI ID (e.g. yourname@oksbi, 9140529661@paytm).');
+      return;
+    }
+    if (!cleanPayee) {
+      setSaveErrorMsg('Please enter the Payee / Business Display Name.');
+      return;
+    }
+
+    const payload: Partial<DistributorSettings> = {
+      upiVpa: cleanVpa,
+      upiPayeeName: cleanPayee,
+      upiBankName: selectedBank.trim() || 'State Bank of India',
       upiAccountNumber: accountNumber.trim(),
-      upiIfscCode: ifscCode.trim(),
+      upiIfscCode: ifscCode.trim().toUpperCase(),
       soundboxEnabled,
       upiAutoVerify: autoVerifyLedger,
       upiStatus: 'active',
-      upiConnectedAt: new Date().toISOString()
-    });
+      upiConnectedAt: new Date().toISOString(),
+      enableMdr: false,
+      mdrPercentage: 0
+    };
 
-    setSettings(updatedSettings);
-
-    // Also persist to backend API
+    setIsSavingConfig(true);
     try {
-      await api.updateSettings(updatedSettings);
-    } catch (err) {
-      console.warn('Backend settings update notice:', err);
+      const serverRes = await api.updateSettings(payload);
+      if (!serverRes || serverRes.success === false) {
+        throw new Error((serverRes as any)?.error || 'Server rejected settings update.');
+      }
+      const authoritative = serverRes.settings ? { ...payload, ...serverRes.settings } : payload;
+      const updatedSettings = saveDistributorSettings(authoritative);
+      setSettings(updatedSettings);
+      setVpaInput(updatedSettings.upiVpa);
+      setPayeeNameInput(updatedSettings.upiPayeeName);
+      setSelectedBank(updatedSettings.upiBankName || selectedBank);
+      setSaveSuccessMsg(
+        `Saved Live! UPI ID "${updatedSettings.upiVpa}" (${updatedSettings.upiBankName}) is now active across Checkout, QR Code & Invoices.`
+      );
+    } catch (err: any) {
+      setSaveErrorMsg(
+        `Could not save to server: ${err?.message || 'Please check Admin login & connection, then retry.'}`
+      );
+    } finally {
+      setIsSavingConfig(false);
     }
-
-    setSaveSuccessMsg('✓ UPI Gateway Account connected and verified successfully!');
-    setTimeout(() => {
-      setSaveSuccessMsg(null);
-      setActiveTab('pay');
-    }, 1500);
   };
 
   // Submit UTR Reference Number to instantly credit ledger
@@ -886,9 +917,16 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
             <form onSubmit={handleSaveUpiConfig} className="space-y-4">
               
               {saveSuccessMsg && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 font-bold flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs text-emerald-900 font-bold flex items-start space-x-2 shadow-2xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>{saveSuccessMsg}</span>
+                </div>
+              )}
+
+              {saveErrorMsg && (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 font-bold flex items-start space-x-2 shadow-2xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{saveErrorMsg}</span>
                 </div>
               )}
 
@@ -990,12 +1028,16 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
                         Linked Settlement Bank
                       </label>
                       <select
-                        value={selectedBank}
+                        value={SUPPORTED_BANKS.some(b => b.name === selectedBank) ? selectedBank : 'Other Indian Bank'}
                         onChange={(e) => {
-                          setSelectedBank(e.target.value);
-                          const bank = SUPPORTED_BANKS.find(b => b.name === e.target.value);
-                          if (bank && ifscCode.startsWith('SBIN')) {
-                            setIfscCode(`${bank.ifscPrefix}0000101`);
+                          const nextBankName = e.target.value;
+                          setSelectedBank(nextBankName);
+                          const bank = SUPPORTED_BANKS.find(b => b.name === nextBankName);
+                          if (bank && bank.ifscPrefix) {
+                            const isDefaultIfsc = !ifscCode || ifscCode.endsWith('0000101') || ifscCode === 'SBIN0000612';
+                            if (isDefaultIfsc) {
+                              setIfscCode(`${bank.ifscPrefix}0000101`);
+                            }
                           }
                         }}
                         className="w-full text-xs font-bold px-3 py-2 bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
@@ -1004,6 +1046,15 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
                           <option key={b.id} value={b.name}>{b.name}</option>
                         ))}
                       </select>
+                      {!SUPPORTED_BANKS.some(b => b.name === selectedBank && b.id !== 'other') && (
+                        <input
+                          type="text"
+                          value={selectedBank === 'Other Indian Bank' ? '' : selectedBank}
+                          onChange={(e) => setSelectedBank(e.target.value || 'Other Indian Bank')}
+                          placeholder="Enter your bank name"
+                          className="w-full mt-1.5 text-xs font-bold px-3 py-2 bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                        />
+                      )}
                     </div>
 
                     <div className="space-y-1">
@@ -1080,17 +1131,27 @@ export const UpiConnectModal: React.FC<UpiConnectModalProps> = ({
               <div className="flex items-center space-x-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 px-4 bg-[#0B1E3F] hover:bg-[#16386E] text-white text-xs font-bold rounded-xl flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-md"
+                  disabled={isSavingConfig}
+                  className="flex-1 py-2.5 px-4 bg-[#0B1E3F] hover:bg-[#16386E] disabled:opacity-60 text-white text-xs font-bold rounded-xl flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-md"
                 >
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Save & Connect UPI Account</span>
+                  {isSavingConfig ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 text-amber-400 animate-spin" />
+                      <span>Saving Live Settings...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <span>Save &amp; Connect UPI Account</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('pay')}
                   className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors cursor-pointer"
                 >
-                  Cancel
+                  View QR
                 </button>
               </div>
             </form>

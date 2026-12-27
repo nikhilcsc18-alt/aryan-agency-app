@@ -113,6 +113,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [packSelectorProduct, setPackSelectorProduct] = useState<Product | null>(null);
+  const [packSelectorMode, setPackSelectorMode] = useState<'cart' | 'buy_now'>('cart');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [viewBatchesProduct, setViewBatchesProduct] = useState<Product | null>(null);
   const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
@@ -178,13 +179,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     }
   };
 
-  const handleBuyNowProduct = (product: Product, cases: number = 1, packing?: ProductPackingOption) => {
-    if (onAddToCart) {
-      onAddToCart(product, cases, packing);
-    }
-    if (onOpenCart) {
-      onOpenCart();
-    }
+  const handleBuyNowProduct = (product: Product, _cases: number = 1, _packing?: ProductPackingOption) => {
+    setPackSelectorMode('buy_now');
+    setPackSelectorProduct(product);
   };
 
   const handleConfirmDelete = async () => {
@@ -716,7 +713,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     isAdmin={isAdmin}
                     inCartCount={inCartCases}
                     onUpdateCartItem={onUpdateCartItem}
-                    onOpenPackSelector={(p) => setPackSelectorProduct(p)}
+                    onOpenPackSelector={(p, mode = 'cart') => {
+                      setPackSelectorMode(mode);
+                      setPackSelectorProduct(p);
+                    }}
                   />
                 );
               })}
@@ -869,9 +869,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         {onAddToCart && (
                           <button
                             type="button"
-                            onClick={() => onAddToCart(product, 1)}
+                            onClick={() => {
+                              setPackSelectorMode('cart');
+                              setPackSelectorProduct(product);
+                            }}
                             className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 transition-colors inline-flex items-center space-x-1 cursor-pointer"
-                            title="Add 1 Case to Quick Cart"
+                            title="Choose Pack / Units & Add to Cart"
                           >
                             <ShoppingCart className="w-3 h-3 text-[#2563eb]" />
                             <span>+ Cart</span>
@@ -2146,6 +2149,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           isOpen={!!packSelectorProduct}
           onClose={() => setPackSelectorProduct(null)}
           product={packSelectorProduct}
+          initialMode={packSelectorMode}
+          onBuyNowCheckout={() => {
+            if (onOpenCart) onOpenCart();
+          }}
           onAddToCartSingle={(prod, qty, pack) => {
             if (onAddToCart) {
               onAddToCart(prod, qty, pack);

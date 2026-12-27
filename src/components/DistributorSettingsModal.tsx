@@ -20,9 +20,9 @@ import {
   FileText
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useDistributorSettings } from '../lib/settings';
+import { INDIAN_BANKS, useDistributorSettings, syncDistributorSettingsFromServer } from '../lib/settings';
 import { api } from '../lib/api';
-import { ARYAN_AGENCY_PROFILE, getVerifiedCompanyAddress } from '../lib/businessProfile';
+import { ARYAN_AGENCY_PROFILE } from '../lib/businessProfile';
 
 interface DistributorSettingsModalProps {
   isOpen: boolean;
@@ -62,23 +62,24 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
   const [mandatoryOnlinePayment, setMandatoryOnlinePayment] = useState(settings.mandatoryOnlinePayment);
   const [upiVpa, setUpiVpa] = useState(settings.upiVpa);
   const [upiPayeeName, setUpiPayeeName] = useState(settings.upiPayeeName);
-  
+  const [upiBankName, setUpiBankName] = useState(settings.upiBankName || 'State Bank of India');
+  const [upiAccountNumber, setUpiAccountNumber] = useState(settings.upiAccountNumber || '');
+  const [upiIfscCode, setUpiIfscCode] = useState(settings.upiIfscCode || '');
+
   // Delivery Charges state
   const [enableDeliveryCharges, setEnableDeliveryCharges] = useState(settings.enableDeliveryCharges ?? true);
   const [deliveryCharge, setDeliveryCharge] = useState(settings.deliveryCharge ?? 50);
   const [freeDeliveryAbove, setFreeDeliveryAbove] = useState(settings.freeDeliveryAbove ?? 2000);
 
-  // MDR Charges state
-  const [enableMdr, setEnableMdr] = useState(settings.enableMdr ?? true);
-  const [mdrPercentage, setMdrPercentage] = useState(settings.mdrPercentage ?? 0.04);
-
   const [previewQrUrl, setPreviewQrUrl] = useState<string>('');
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Fetch verified profile from server on open
+  // Fetch verified profile and live payment settings from server on open
   useEffect(() => {
     if (!isOpen) return;
+    setSaveMessage(null);
+
     api.getBusinessProfile().then(prof => {
       if (prof) {
         setBusinessProfile(prev => ({
@@ -89,6 +90,20 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
         }));
       }
     }).catch(() => {});
+
+    void syncDistributorSettingsFromServer(true).then((fresh) => {
+      const s = fresh || settings;
+      setAllowCOD(Boolean(s.allowCOD));
+      setMandatoryOnlinePayment(Boolean(s.mandatoryOnlinePayment));
+      setUpiVpa(s.upiVpa || 'aryanagency@upi');
+      setUpiPayeeName(s.upiPayeeName || 'Aryan Agency FMCG Distribution');
+      setUpiBankName(s.upiBankName || 'State Bank of India');
+      setUpiAccountNumber(s.upiAccountNumber || '');
+      setUpiIfscCode(s.upiIfscCode || '');
+      setEnableDeliveryCharges(s.enableDeliveryCharges ?? true);
+      setDeliveryCharge(s.deliveryCharge ?? 50);
+      setFreeDeliveryAbove(s.freeDeliveryAbove ?? 2000);
+    });
   }, [isOpen]);
 
   // Generate live preview QR code for UPI
@@ -111,20 +126,41 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveMessage(null);
+
+    const cleanVpa = upiVpa.trim();
+    if (!cleanVpa || !cleanVpa.includes('@') || /\s/.test(cleanVpa)) {
+      setActiveTab('payments');
+      setSaveMessage({
+        type: 'error',
+        text: 'Please enter a valid UPI ID (e.g. yourname@oksbi or 9140529661@paytm).'
+      });
+      return;
+    }
+
     try {
       setIsSaving(true);
-      // Save Payment & Delivery settings
-      updateSettings({
+      const paymentPayload = {
         allowCOD,
         mandatoryOnlinePayment,
-        upiVpa: upiVpa.trim() || 'aryanagency@upi',
+        upiVpa: cleanVpa,
         upiPayeeName: upiPayeeName.trim() || 'Aryan Agency',
+        upiBankName: upiBankName.trim() || 'State Bank of India',
+        upiAccountNumber: upiAccountNumber.trim(),
+        upiIfscCode: upiIfscCode.trim().toUpperCase(),
         enableDeliveryCharges,
         deliveryCharge: Math.max(0, Number(deliveryCharge) || 0),
         freeDeliveryAbove: Math.max(0, Number(freeDeliveryAbove) || 0),
-        enableMdr,
-        mdrPercentage: Math.max(0, Number(mdrPercentage) || 0)
-      });
+        enableMdr: false,
+        mdrPercentage: 0
+      };
+
+      // Save Payment & Delivery settings to server first so all users/devices get live UPI ID
+      const settingsRes = await api.updateSettings(paymentPayload);
+      if (!settingsRes || settingsRes.success === false) {
+        throw new Error((settingsRes as any)?.error || 'Could not save payment settings to server.');
+      }
+      const savedLive = updateSettings(settingsRes.settings ? { ...paymentPayload, ...settingsRes.settings } : paymentPayload);
 
       // Save Business Profile settings
       const updatedAddress = `${businessProfile.road}, ${businessProfile.area}, ${businessProfile.city}, ${businessProfile.district}, ${businessProfile.state}`;
@@ -135,14 +171,16 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
       await api.updateBusinessProfile(payload);
       Object.assign(ARYAN_AGENCY_PROFILE, payload);
 
-      setSaveSuccess(true);
-      setTimeout(() => {
-        setSaveSuccess(false);
-        if (onSaved) onSaved();
-        onClose();
-      }, 700);
+      setSaveMessage({
+        type: 'success',
+        text: `Settings saved live! Active UPI: ${savedLive.upiVpa} (${savedLive.upiBankName})`
+      });
+      if (onSaved) onSaved();
     } catch (err: any) {
-      alert(err?.message || 'Failed to save business settings');
+      setSaveMessage({
+        type: 'error',
+        text: err?.message || 'Failed to save settings to server. Please check connection and retry.'
+      });
     } finally {
       setIsSaving(false);
     }
@@ -421,6 +459,28 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
                         required
                       />
                     </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Settlement Bank (All Indian Banks)
+                      </label>
+                      <select
+                        value={INDIAN_BANKS.some(b => b.name === upiBankName) ? upiBankName : 'Other Indian Bank'}
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          setUpiBankName(name);
+                          const b = INDIAN_BANKS.find(item => item.name === name);
+                          if (b?.ifscPrefix && (!upiIfscCode || upiIfscCode.endsWith('0000101') || upiIfscCode === 'SBIN0000612')) {
+                            setUpiIfscCode(`${b.ifscPrefix}0000101`);
+                          }
+                        }}
+                        className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        {INDIAN_BANKS.map(b => (
+                          <option key={b.id} value={b.name}>{b.name}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {/* Live QR Preview */}
@@ -443,6 +503,30 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
                     <span className="text-[10px] font-mono text-slate-600 font-bold mt-1.5 truncate max-w-[170px]">
                       {upiVpa || 'aryanagency@upi'}
                     </span>
+                  </div>
+                </div>
+
+                {/* Account # & IFSC */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Account Number (Last 4 / Masked)</label>
+                    <input
+                      type="text"
+                      value={upiAccountNumber}
+                      onChange={(e) => setUpiAccountNumber(e.target.value)}
+                      placeholder="••••4109"
+                      className="w-full text-xs px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-mono font-bold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">IFSC Code</label>
+                    <input
+                      type="text"
+                      value={upiIfscCode}
+                      onChange={(e) => setUpiIfscCode(e.target.value.toUpperCase())}
+                      placeholder="IDIB000U012"
+                      className="w-full text-xs px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-mono font-bold text-slate-800"
+                    />
                   </div>
                 </div>
               </div>
@@ -521,16 +605,26 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400">
-              {saveSuccess ? (
-                <span className="text-emerald-600 font-bold flex items-center gap-1">
-                  <CheckCircle2 className="w-4 h-4" /> Changes saved successfully!
-                </span>
+          {/* Inline Save / Error Banner */}
+          {saveMessage && (
+            <div className={`p-3 rounded-xl border text-xs font-bold flex items-start gap-2 ${
+              saveMessage.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-rose-50 border-rose-300 text-rose-900'
+            }`}>
+              {saveMessage.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               ) : (
-                'Admin authorized settings'
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               )}
+              <span>{saveMessage.text}</span>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-400">
+              Admin authorized live settings
             </span>
 
             <div className="flex items-center space-x-2">
@@ -539,7 +633,7 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
                 onClick={onClose}
                 className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-colors cursor-pointer"
               >
-                Cancel
+                Close
               </button>
               <button
                 type="submit"
@@ -547,7 +641,7 @@ export const DistributorSettingsModal: React.FC<DistributorSettingsModalProps> =
                 className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center space-x-1.5 disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                <span>{isSaving ? 'Saving...' : 'Save All Settings'}</span>
+                <span>{isSaving ? 'Saving Live...' : 'Save All Settings'}</span>
               </button>
             </div>
           </div>

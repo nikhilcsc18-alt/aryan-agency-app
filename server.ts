@@ -3223,6 +3223,7 @@ app.get('/api/geo/reverse', async (req, res) => {
 // ============================================================================
 
 app.get('/api/settings', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const settings = db.getSettings();
   res.json({
     success: true,
@@ -3230,13 +3231,39 @@ app.get('/api/settings', (req, res) => {
   });
 });
 
-app.put('/api/settings', requireRoles(['admin', 'accounts']), (req, res) => {
-  const updated = db.updateSettings(req.body);
-  res.json({
-    success: true,
-    settings: updated,
-    message: 'Distributor & UPI Connect settings updated successfully'
-  });
+app.put('/api/settings', requireRoles(['admin', 'accounts']), (req: any, res) => {
+  const verifiedAuthSources = new Set(['signed_bearer', 'signed_cookie', 'supabase']);
+  if (!verifiedAuthSources.has(String(req.authSource || ''))) {
+    return res.status(401).json({
+      success: false,
+      error: 'Authentication required. Please sign in as Admin to update payment settings.'
+    });
+  }
+  try {
+    const body = req.body || {};
+    if (body.upiVpa !== undefined) {
+      const vpa = String(body.upiVpa).trim();
+      if (!vpa || !vpa.includes('@') || vpa.length < 5 || /\s/.test(vpa)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid UPI ID format. Example: yourname@oksbi or 9140529661@paytm'
+        });
+      }
+      body.upiVpa = vpa;
+    }
+    const updated = db.updateSettings(body);
+    res.json({
+      success: true,
+      settings: updated,
+      message: `Payment settings saved live! Active UPI ID: ${updated.upiVpa}`
+    });
+  } catch (err: any) {
+    console.error('[PUT /api/settings] Failed to persist settings:', err);
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Could not save settings to server database.'
+    });
+  }
 });
 
 // UPI VPA Verification & Bank Handshake Simulation Endpoint
@@ -5578,18 +5605,18 @@ app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer
     }
 
     const netGross = Math.max(0, grossAmount - discountAmount);
-    const gstRate = Number(item.gstRate || product?.gstRate || 18);
-    // Reverse tax calculation
-    const taxableAmount = +(netGross / (1 + gstRate / 100)).toFixed(2);
-    const taxAmount = +(netGross - taxableAmount).toFixed(2);
-    const halfTax = +(taxAmount / 2).toFixed(2);
+    // GST disabled on customer orders per distributor instruction
+    const gstRate = 0;
+    const taxableAmount = +netGross.toFixed(2);
+    const taxAmount = 0;
+    const halfTax = 0;
 
     subtotal += grossAmount;
     totalDiscount += discountAmount;
     totalTaxable += taxableAmount;
-    totalCgst += halfTax;
-    totalSgst += halfTax;
-    totalTax += taxAmount;
+    totalCgst += 0;
+    totalSgst += 0;
+    totalTax += 0;
 
     return {
       productId: item.productId,
@@ -5618,7 +5645,8 @@ app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer
   });
 
   const deliveryCharge = Number(rawOrder.deliveryCharge) || 0;
-  const mdrCharge = Number(rawOrder.mdrCharge) || 0;
+  // Govt did not implement 0.4% MDR — always ₹0
+  const mdrCharge = 0;
   const originalAmount = +subtotal.toFixed(2);
 
   // 1. Server-side Coupon validation & calculation

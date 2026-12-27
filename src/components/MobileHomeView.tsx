@@ -111,6 +111,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
 
   // Pack selector modal state for ApnaClub style pack detail
   const [packSelectorProduct, setPackSelectorProduct] = useState<Product | null>(null);
+  const [packSelectorMode, setPackSelectorMode] = useState<'cart' | 'buy_now'>('cart');
 
   // 8 Curated FMCG Wholesale Categories with real product image URLs
   const categories: CategoryItem[] = [
@@ -472,13 +473,9 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   }, [products, searchQuery, selectedCategory, selectedBrand]);
 
   // Retailer / Salesman action handlers matching ProductsView
-  const handleBuyNowProduct = (product: Product, cases: number = 1, packing?: ProductPackingOption) => {
-    if (onAddToCart) {
-      onAddToCart(product, cases, packing);
-    }
-    if (onOpenCart) {
-      onOpenCart();
-    }
+  const handleBuyNowProduct = (product: Product, _cases: number = 1, _packing?: ProductPackingOption) => {
+    setPackSelectorMode('buy_now');
+    setPackSelectorProduct(product);
   };
 
   const handleBookProduct = (productId: string) => {
@@ -867,9 +864,16 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
 
             </div>
 
-            {/* 5-Step Order Progression Stepper (Steady Solid Colors - No Annoying Blinking) */}
-            <div className="pt-3.5">
-              <div className="grid grid-cols-5 gap-1 text-center relative">
+            {/* 5-Step Order Progression Stepper with Animated Progress Connector */}
+            <div className="pt-3.5 relative">
+              {/* Background Track */}
+              <div className="absolute top-[27px] left-[10%] right-[10%] h-1 bg-slate-700/80 rounded-full overflow-hidden z-0">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-400 via-[#FFB703] to-emerald-400 rounded-full transition-all duration-700 ease-out"
+                  style={{ width: `${Math.min(100, Math.max(0, ((currentStep - 1) / 4) * 100))}%` }}
+                />
+              </div>
+              <div className="grid grid-cols-5 gap-1 text-center relative z-10">
                 
                 {/* Step 1: Placed */}
                 <div className="flex flex-col items-center">
@@ -1235,7 +1239,10 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
                   isAdmin={isAdmin}
                   inCartCount={inCartCases}
                   onUpdateCartItem={onUpdateCartItem}
-                  onOpenPackSelector={(p) => setPackSelectorProduct(p)}
+                  onOpenPackSelector={(p, mode = 'cart') => {
+                    setPackSelectorMode(mode);
+                    setPackSelectorProduct(p);
+                  }}
                 />
               );
             })}
@@ -1282,6 +1289,10 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
           isOpen={!!packSelectorProduct}
           onClose={() => setPackSelectorProduct(null)}
           product={packSelectorProduct}
+          initialMode={packSelectorMode}
+          onBuyNowCheckout={() => {
+            if (onOpenCart) onOpenCart();
+          }}
           onAddToCartSingle={(prod, qty, pack) => {
             if (onAddToCart) {
               onAddToCart(prod, qty, pack);

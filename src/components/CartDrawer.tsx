@@ -85,7 +85,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onCheckout
 }) => {
   const { isRetailer, isSalesman, isAdmin, currentUser } = useAuth();
-  const { settings } = useDistributorSettings();
+  const { settings, refreshFromServer } = useDistributorSettings();
   
   // Two-step checkout: Step 1 (Review Products) -> Step 2 (Payment Mode)
   // This solves the mobile scrolling/lock issue completely!
@@ -109,11 +109,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
   const [isAvailableCouponsOpen, setIsAvailableCouponsOpen] = useState(false);
 
-  // Load available coupons and UPI discount settings on open
+  // Load available coupons, UPI discount config & latest live UPI/Bank settings on open
   useEffect(() => {
     if (isOpen) {
       api.getCoupons().then(setCoupons).catch(console.error);
       api.getUpiDiscountConfig().then(setUpiConfig).catch(console.error);
+      void refreshFromServer();
     }
   }, [isOpen]);
 
@@ -185,9 +186,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     }
 
     const netAmount = Math.max(0, grossAmount - discountAmount);
-    const gstRate = p.gstRate || 18;
-    const taxable = netAmount / (1 + gstRate / 100);
-    const tax = netAmount - taxable;
+    // GST disabled on customer orders per distributor instruction
+    const taxable = netAmount;
+    const tax = 0;
 
     subtotal += grossAmount;
     totalDiscount += discountAmount;
@@ -230,14 +231,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const isFreeDelivery = !isDeliveryEnabled || netAfterAllDiscounts >= freeDeliveryThreshold;
   const deliveryCharge = isFreeDelivery ? 0 : standardDeliveryCharge;
 
-  // Govt. MDR charges (0.04% by default on online UPI/QR)
-  const isMdrEnabled = (settings.enableMdr ?? true) && (selectedPaymentMode === 'qr' || selectedPaymentMode === 'upi');
-  const mdrRate = settings.mdrPercentage ?? 0.04;
-  const mdrCharge = isMdrEnabled
-    ? Math.round(((netAfterAllDiscounts + deliveryCharge) * (mdrRate / 100)) * 100) / 100
-    : 0;
+  // Govt did not implement 0.4% MDR — always ₹0
+  const mdrCharge = 0;
 
-  const finalPayableAmount = Math.round((netAfterAllDiscounts + deliveryCharge + mdrCharge) * 100) / 100;
+  const finalPayableAmount = Math.round((netAfterAllDiscounts + deliveryCharge) * 100) / 100;
   const grandTotal = Math.round(finalPayableAmount);
   const totalSavings = totalDiscount + couponDiscount + upiDiscountAmount;
   const isCreditOverdue = selectedRetailer && (selectedRetailer.currentOutstanding + grandTotal > selectedRetailer.creditLimit);
@@ -913,20 +910,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
                   )}
 
-                  {settings.enableMdr && (
-                    <div className="flex justify-between items-center text-slate-600">
-                      <span className="flex items-center space-x-1">
-                        <Percent className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        <span>Govt. MDR ({mdrRate}%):</span>
-                      </span>
-                      {isMdrEnabled ? (
-                        <span className="font-bold text-blue-700 font-mono">+{formatINR(mdrCharge)}</span>
-                      ) : (
-                        <span className="text-slate-400 text-[10px]">₹0 (Waived on COD/Credit)</span>
-                      )}
-                    </div>
-                  )}
-
                   <div className="border-t border-slate-200 pt-1.5 flex justify-between items-baseline font-black text-slate-900 text-sm">
                     <span>Final Bill Amount:</span>
                     <span className="text-blue-700 text-base font-mono">{formatINR(grandTotal)}</span>
@@ -1128,7 +1111,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
                     <div className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
                       <div>
-                        <p className="text-[10px] text-slate-500">Official Company UPI ID</p>
+                        <p className="text-[10px] text-slate-500">
+                          Official UPI ID{settings.upiBankName ? ` • ${settings.upiBankName}` : ''}
+                        </p>
                         <p className="font-mono font-bold text-slate-900">{upiVpa}</p>
                       </div>
                       <div className="flex items-center space-x-1.5">

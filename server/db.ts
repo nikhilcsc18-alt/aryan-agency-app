@@ -1790,7 +1790,7 @@ class Database {
 
   // Settings & UPI Configuration
   public getSettings(): any {
-    return (this.data as any).settings || {
+    const saved = (this.data as any).settings || {
       allowCOD: true,
       mandatoryOnlinePayment: false,
       upiVpa: 'aryanagency@upi',
@@ -1807,14 +1807,31 @@ class Database {
       enableDeliveryCharges: true,
       deliveryCharge: 50,
       freeDeliveryAbove: 2000,
-      enableMdr: true,
-      mdrPercentage: 0.04
+      enableMdr: false,
+      mdrPercentage: 0
+    };
+    return {
+      ...saved,
+      enableMdr: false,
+      mdrPercentage: 0
     };
   }
 
   public updateSettings(newSettings: any): any {
     const current = this.getSettings();
-    const updated = { ...current, ...newSettings };
+    const sanitized = { ...(newSettings || {}) };
+    if (typeof sanitized.upiVpa === 'string') sanitized.upiVpa = sanitized.upiVpa.trim();
+    if (typeof sanitized.upiPayeeName === 'string') sanitized.upiPayeeName = sanitized.upiPayeeName.trim();
+    if (typeof sanitized.upiBankName === 'string') sanitized.upiBankName = sanitized.upiBankName.trim();
+    if (typeof sanitized.upiIfscCode === 'string') sanitized.upiIfscCode = sanitized.upiIfscCode.trim().toUpperCase();
+    if (typeof sanitized.upiAccountNumber === 'string') sanitized.upiAccountNumber = sanitized.upiAccountNumber.trim();
+    const updated = {
+      ...current,
+      ...sanitized,
+      enableMdr: false,
+      mdrPercentage: 0,
+      updatedAt: new Date().toISOString()
+    };
     (this.data as any).settings = updated;
     this.saveData(this.data);
     return updated;

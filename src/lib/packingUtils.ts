@@ -75,23 +75,64 @@ export function getProductPackingOptions(product: Product): ProductPackingOption
   }
 
   // Generate smart ApnaClub-style defaults from existing product catalog
-  const piecesPerCase = product.piecesPerCase || 24;
-  const baseWholesale = product.wholesalePricePiece || (product.casePrice ? product.casePrice / piecesPerCase : 10);
-  const baseMrp = product.mrpPiece || Math.round(baseWholesale * 1.25);
+  const piecesPerCase = Math.max(1, Number(product.piecesPerCase) || 1);
+  const baseWholesale = Number(product.wholesalePricePiece) > 0
+    ? Number(product.wholesalePricePiece)
+    : (Number(product.casePrice) > 0 ? Number(product.casePrice) / piecesPerCase : 10);
+  const rawMrp = Number(product.mrpPiece) || 0;
+  // Avoid displaying a broken/lower per-piece MRP against a box/carton wholesale price
+  const baseMrp = rawMrp >= baseWholesale ? rawMrp : baseWholesale;
+  const unitLabel = (product.unit || '').trim().toUpperCase();
+  const displayUnit = unitLabel && unitLabel !== 'PCS' ? unitLabel : 'Unit';
+
+  if (piecesPerCase <= 1) {
+    const tier1Selling = +baseWholesale.toFixed(2);
+    const tier1Mrp = +baseMrp.toFixed(2);
+    const tier1Margin = calculateMarginPercentage(tier1Mrp, tier1Selling);
+
+    const tier2Pieces = 2;
+    const tier2Selling = +(baseWholesale * tier2Pieces).toFixed(2);
+    const tier2Mrp = +(baseMrp * tier2Pieces).toFixed(2);
+    const tier2Margin = calculateMarginPercentage(tier2Mrp, tier2Selling);
+
+    return [
+      {
+        id: `pack_tier1_${product.id}`,
+        name: `1 ${displayUnit}`,
+        pieces: 1,
+        sellingPrice: tier1Selling,
+        mrp: tier1Mrp,
+        unitPrice: tier1Selling,
+        unitMrp: tier1Mrp,
+        marginPercentage: tier1Margin,
+        isDefault: true
+      },
+      {
+        id: `pack_tier2_${product.id}`,
+        name: `Pack of ${tier2Pieces} (${displayUnit}s)`,
+        pieces: tier2Pieces,
+        sellingPrice: tier2Selling,
+        mrp: tier2Mrp,
+        unitPrice: +baseWholesale.toFixed(2),
+        unitMrp: tier1Mrp,
+        marginPercentage: tier2Margin,
+        isDefault: false
+      }
+    ];
+  }
 
   // Tier 1: Smaller starter pack (e.g. 10 pcs, or half case)
   const tier1Pieces = piecesPerCase >= 30 ? 10 : Math.max(1, Math.min(10, Math.floor(piecesPerCase / 2)));
   const tier1Selling = Math.round(tier1Pieces * baseWholesale);
   const tier1Mrp = Math.round(tier1Pieces * baseMrp);
-  const tier1Margin = calculateMarginPercentage(tier1Mrp, tier1Selling) || 18;
+  const tier1Margin = calculateMarginPercentage(tier1Mrp, tier1Selling);
 
   // Tier 2: Value / Bulk pack (e.g. 40 pcs, or full case) with higher retailer margin
   const tier2Pieces = piecesPerCase >= 40 ? piecesPerCase : Math.max(tier1Pieces * 2, piecesPerCase);
-  // Give a 3-5% extra margin discount for bulk pack
   const tier2SellingPerPc = Math.round(baseWholesale * 0.96 * 100) / 100;
   const tier2Selling = Math.round(tier2Pieces * tier2SellingPerPc);
   const tier2Mrp = Math.round(tier2Pieces * baseMrp);
-  const tier2Margin = calculateMarginPercentage(tier2Mrp, tier2Selling) || 24;
+  const tier2Margin = calculateMarginPercentage(tier2Mrp, tier2Selling);
 
   return [
     {

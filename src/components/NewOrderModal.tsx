@@ -166,13 +166,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }
 
     const netLine = Math.max(0, lineGross - discount);
-    const taxable = +(netLine / (1 + product.gstRate / 100)).toFixed(2);
-    const gst = +(netLine - taxable).toFixed(2);
+    // GST disabled on orders per distributor instruction
+    const taxable = +netLine.toFixed(2);
+    const gst = 0;
 
     grossSubtotal += lineGross;
     totalDiscount += discount;
     totalTaxable += taxable;
-    totalTax += gst;
+    totalTax += 0;
 
     return {
       product,
@@ -232,7 +233,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     // Build fully calculated line items
     const calculatedItems = itemBreakdowns.map((b: any) => {
       const p = b.product;
-      const halfGst = +(b.gst / 2).toFixed(2);
       return {
         productId: p.id,
         sku: p.sku,
@@ -240,16 +240,16 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         brand: p.brand,
         category: p.category,
         hsnCode: p.hsnCode,
-        gstRate: p.gstRate,
+        gstRate: 0,
         cases: b.cases,
         loosePcs: b.loose,
         totalPieces: b.totalPcs,
         unitPrice: p.wholesalePricePiece,
         grossAmount: b.lineGross,
         discountAmount: b.discount,
-        taxableAmount: b.taxable,
-        cgstAmount: halfGst,
-        sgstAmount: halfGst,
+        taxableAmount: b.netLine,
+        cgstAmount: 0,
+        sgstAmount: 0,
         igstAmount: 0,
         totalAmount: b.netLine,
         schemeApplied: b.schemeTitle || undefined,
@@ -259,7 +259,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       };
     });
 
-    const halfTax = +(totalTax / 2).toFixed(2);
+    const halfTax = 0;
     const roundOff = +(finalBillAmount - (grossSubtotal - totalDiscount)).toFixed(2);
     const outstanding = Math.max(0, finalBillAmount - amountPaidNow);
     const paymentStatus = amountPaidNow >= finalBillAmount ? 'paid' : amountPaidNow > 0 ? 'partial' : 'unpaid';
@@ -312,7 +312,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 {isRetailer ? 'Aryan Agency • Place Order' : 'Aryan Agency • FMCG Order Booking & Punching'}
               </h2>
               <p className="text-[11px] text-slate-500">
-                {isRetailer ? 'Review wholesale products, scheme discounts & place order' : 'Fast DSR beat booking, automated scheme calculations & GST invoicing'}
+                {isRetailer ? 'Review wholesale products, scheme discounts & place order' : 'Fast DSR beat booking & automated scheme calculations'}
               </p>
             </div>
           </div>
@@ -542,7 +542,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                           </select>
                           {product && (
                             <div className="text-[10px] text-slate-500 mt-0.5">
-                              {product.piecesPerCase} pcs/case • MRP ₹{product.mrpPiece} • Wholesale ₹{product.wholesalePricePiece}/pc (GST {product.gstRate}%)
+                              {product.piecesPerCase} pcs/case • MRP ₹{product.mrpPiece} • Wholesale ₹{product.wholesalePricePiece}/pc
                             </div>
                           )}
                         </td>
@@ -672,15 +672,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   <span>-{formatINRDecimals(totalDiscount)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>Taxable Amount:</span>
-                <span>{formatINRDecimals(totalTaxable)}</span>
-              </div>
-              <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>Total GST (CGST + SGST):</span>
-                <span>{formatINRDecimals(totalTax)}</span>
-              </div>
-              
+
               <div className="border-t border-slate-300 pt-2 flex justify-between items-baseline text-sm font-bold text-slate-900">
                 <span className="font-sans">Grand Total:</span>
                 <span className="text-lg text-[#1e293b]">{formatINR(finalBillAmount)}</span>

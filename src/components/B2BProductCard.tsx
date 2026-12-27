@@ -34,7 +34,7 @@ interface B2BProductCardProps {
   isAdmin?: boolean;
   inCartCount?: number;
   onUpdateCartItem?: (productId: string, cases: number, loosePcs: number, packingId?: string) => void;
-  onOpenPackSelector?: (product: Product) => void;
+  onOpenPackSelector?: (product: Product, mode?: 'cart' | 'buy_now') => void;
 }
 
 export const B2BProductCard: React.FC<B2BProductCardProps> = ({
@@ -114,7 +114,7 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
   // Clicking Add to Cart opens the Aryan Agency detail pack selector
   const handleAddToCartClick = () => {
     if (onOpenPackSelector) {
-      onOpenPackSelector(product);
+      onOpenPackSelector(product, 'cart');
       return;
     }
     if (onAddToCart) {
@@ -126,7 +126,7 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
 
   const handleBuyNowClick = () => {
     if (onOpenPackSelector) {
-      onOpenPackSelector(product);
+      onOpenPackSelector(product, 'buy_now');
       return;
     }
     const qtyToBuy = inCartCount > 0 ? inCartCount : casesCount;
@@ -164,8 +164,11 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
           ) : null}
         </div>
 
-        {/* Product Image Stage - Pure White Background, Object-Fit Contain, No Forced Zoom/Crop */}
-        <div className="h-36 sm:h-44 bg-white relative flex items-center justify-center p-2.5 sm:p-3 overflow-hidden border-b border-slate-100">
+        {/* Product Image Stage - Pure White Background, Object-Fit Contain, Tap opens pack selector */}
+        <div
+          onClick={() => !isOutOfStock && onOpenPackSelector && onOpenPackSelector(product, isRetailer ? 'buy_now' : 'cart')}
+          className={`h-36 sm:h-44 bg-white relative flex items-center justify-center p-2.5 sm:p-3 overflow-hidden border-b border-slate-100 ${!isOutOfStock && onOpenPackSelector ? 'cursor-pointer' : ''}`}
+        >
           <div className={`w-full h-full flex items-center justify-center ${isOutOfStock ? 'grayscale opacity-55' : ''}`}>
             <ProductImage
               src={product.imageUrl}

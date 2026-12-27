@@ -23,6 +23,8 @@ interface ApnaClubPackSelectorModalProps {
   product: Product | null;
   onAddToCartBatch?: (items: { product: Product; packing: ProductPackingOption; quantity: number }[]) => void;
   onAddToCartSingle?: (product: Product, quantity: number, packing?: ProductPackingOption) => void;
+  onBuyNowCheckout?: () => void;
+  initialMode?: 'cart' | 'buy_now';
   currentRetailer?: Retailer | null;
   allRetailers?: Retailer[];
   onSelectRetailer?: (retailerId: string) => void;
@@ -35,6 +37,8 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
   product,
   onAddToCartBatch,
   onAddToCartSingle,
+  onBuyNowCheckout,
+  initialMode = 'cart',
   currentRetailer,
   allRetailers = [],
   onSelectRetailer,
@@ -95,7 +99,7 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
 
   const totalSavings = Math.max(0, totalMrpAmount - totalOrderAmount);
 
-  const handleAddToCart = () => {
+  const handleAddToCart = (openCartAfter = false) => {
     if (totalPacksCount <= 0) return;
 
     const itemsToAdd: { product: Product; packing: ProductPackingOption; quantity: number }[] = [];
@@ -122,7 +126,10 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
     setTimeout(() => {
       setIsAddedFeedback(false);
       onClose();
-    }, 600);
+      if (openCartAfter && onBuyNowCheckout) {
+        onBuyNowCheckout();
+      }
+    }, openCartAfter ? 250 : 500);
   };
 
   // WhatsApp share handler
@@ -191,9 +198,14 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
 
                 {/* MRP & WhatsApp Share Row */}
                 <div className="flex items-center space-x-3 mt-1.5">
-                  <span className="text-xs sm:text-sm font-bold text-slate-700 font-mono">
-                    <span className="font-black text-slate-900">₹{(product.mrpPiece || 0).toFixed(1)}</span>
-                    <span className="text-slate-500 font-normal ml-1">MRP per unit</span>
+                  {Number(product.mrpPiece) >= Number(product.wholesalePricePiece) && Number(product.mrpPiece) > 0 && (
+                    <span className="text-xs sm:text-sm font-bold text-slate-700 font-mono">
+                      <span className="font-black text-slate-900">₹{Number(product.mrpPiece).toFixed(1)}</span>
+                      <span className="text-slate-500 font-normal ml-1">MRP per unit</span>
+                    </span>
+                  )}
+                  <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Select Pack / Units
                   </span>
 
                   <button
@@ -239,13 +251,13 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
                 <div className="p-3.5 sm:p-4 border-b border-slate-100">
                   <div className="grid grid-cols-3 text-center gap-2 items-center">
                     
-                    {/* Column 1: Pack of */}
+                    {/* Column 1: Pack option */}
                     <div className="text-center">
-                      <div className="text-[11px] sm:text-xs font-semibold text-slate-500 tracking-tight">
-                        Pack of
+                      <div className="text-[11px] sm:text-xs font-semibold text-slate-500 tracking-tight truncate">
+                        {opt.name || 'Pack of'}
                       </div>
                       <div className="text-base sm:text-lg font-black text-slate-900 mt-0.5 font-mono">
-                        {opt.pieces}
+                        {opt.pieces} {opt.pieces > 1 ? 'units' : 'unit'}
                       </div>
                     </div>
 
@@ -259,13 +271,13 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
                       </div>
                     </div>
 
-                    {/* Column 3: Margin % */}
+                    {/* Column 3: Margin % or Pack Price */}
                     <div className="text-center">
                       <div className="text-[11px] sm:text-xs font-semibold text-slate-500 tracking-tight">
-                        Margin
+                        {opt.marginPercentage > 0 ? 'Margin' : 'Pack Total'}
                       </div>
-                      <div className="text-base sm:text-lg font-black text-emerald-600 mt-0.5 font-mono">
-                        {opt.marginPercentage.toFixed(2)}%
+                      <div className={`text-base sm:text-lg font-black mt-0.5 font-mono ${opt.marginPercentage > 0 ? 'text-emerald-600' : 'text-blue-700'}`}>
+                        {opt.marginPercentage > 0 ? `${opt.marginPercentage.toFixed(1)}%` : `₹${packTotal.toFixed(0)}`}
                       </div>
                     </div>
 
@@ -276,9 +288,13 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
                     <span>
                       Pack Total: <strong className="text-slate-900 font-bold">₹{packTotal.toFixed(2)}</strong>
                     </span>
-                    <span className="text-slate-400">
-                      MRP ₹{packMrp.toFixed(2)} {packSave > 0 && <span className="text-emerald-700 font-bold ml-1">(Save ₹{packSave.toFixed(0)})</span>}
-                    </span>
+                    {packMrp > packTotal ? (
+                      <span className="text-slate-400">
+                        MRP ₹{packMrp.toFixed(2)} <span className="text-emerald-700 font-bold ml-1">(Save ₹{packSave.toFixed(0)})</span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-500 font-semibold">Wholesale Net Rate</span>
+                    )}
                   </div>
                 </div>
 
@@ -373,33 +389,72 @@ export const ApnaClubPackSelectorModal: React.FC<ApnaClubPackSelectorModalProps>
               )}
             </div>
 
-            {/* Right: ADD TO CART > Button */}
-            <button
-              type="button"
-              onClick={handleAddToCart}
-              disabled={totalPacksCount <= 0}
-              className={`px-5 sm:px-6 py-3 rounded-xl font-black text-xs sm:text-sm flex items-center space-x-1.5 transition-all shadow-md active:scale-98 cursor-pointer shrink-0 uppercase tracking-wider ${
-                isAddedFeedback
-                  ? 'bg-emerald-600 text-white shadow-emerald-500/20'
-                  : totalPacksCount <= 0
-                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                  : 'bg-[#1a365d] hover:bg-[#10233e] text-white shadow-blue-900/30'
-              }`}
-            >
-              {isAddedFeedback ? (
+            {/* Right: ADD TO CART / BUY NOW Action */}
+            <div className="flex items-center gap-2 shrink-0">
+              {initialMode === 'buy_now' && onBuyNowCheckout ? (
                 <>
-                  <Check className="w-4 h-4" />
-                  <span>Added!</span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddToCart(false)}
+                    disabled={totalPacksCount <= 0}
+                    className="px-3 py-3 rounded-xl font-bold text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 transition-all cursor-pointer disabled:opacity-40"
+                  >
+                    + Cart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddToCart(true)}
+                    disabled={totalPacksCount <= 0}
+                    className={`px-4 sm:px-5 py-3 rounded-xl font-black text-xs sm:text-sm flex items-center space-x-1.5 transition-all shadow-md active:scale-98 cursor-pointer uppercase tracking-wider ${
+                      isAddedFeedback
+                        ? 'bg-emerald-600 text-white'
+                        : totalPacksCount <= 0
+                        ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/30'
+                    }`}
+                  >
+                    {isAddedFeedback ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Proceeding...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>BUY NOW {totalPacksCount > 0 ? `(${totalPacksCount})` : ''}</span>
+                        <ChevronRight className="w-4 h-4 stroke-[3]" />
+                      </>
+                    )}
+                  </button>
                 </>
               ) : (
-                <>
-                  <span>
-                    ADD TO CART {totalPacksCount > 0 ? `(${totalPacksCount})` : ''}
-                  </span>
-                  <ChevronRight className="w-4 h-4 stroke-[3]" />
-                </>
+                <button
+                  type="button"
+                  onClick={() => handleAddToCart(false)}
+                  disabled={totalPacksCount <= 0}
+                  className={`px-5 sm:px-6 py-3 rounded-xl font-black text-xs sm:text-sm flex items-center space-x-1.5 transition-all shadow-md active:scale-98 cursor-pointer uppercase tracking-wider ${
+                    isAddedFeedback
+                      ? 'bg-emerald-600 text-white shadow-emerald-500/20'
+                      : totalPacksCount <= 0
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : 'bg-[#1a365d] hover:bg-[#10233e] text-white shadow-blue-900/30'
+                  }`}
+                >
+                  {isAddedFeedback ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Added!</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        ADD TO CART {totalPacksCount > 0 ? `(${totalPacksCount})` : ''}
+                      </span>
+                      <ChevronRight className="w-4 h-4 stroke-[3]" />
+                    </>
+                  )}
+                </button>
               )}
-            </button>
+            </div>
 
           </div>
 
