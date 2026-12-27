@@ -1265,6 +1265,15 @@ function MainApp() {
               inventoryLogs={inventoryLogs}
               onInwardStock={handleInwardStock}
               onOutwardStock={handleOutwardStock}
+              onRefreshInventory={async () => {
+                try {
+                  const fresh = await api.refreshProductsFromBillBook();
+                  setProducts(fresh);
+                  showToast(`Live inventory synced from Apna Bill Book (${fresh.length} SKUs)!`, 'success');
+                } catch (err: any) {
+                  showToast(err?.message || 'Failed to sync inventory from Apna Bill Book', 'error');
+                }
+              }}
             />
           </ProtectedRoute>
         )}

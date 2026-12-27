@@ -14,6 +14,7 @@ import {
   fetchBillBookCatalog,
   fetchBillBookStockRaw,
   fetchOrderByIdAuthoritative,
+  getOrderSyncQueueSnapshot,
   startApnaBillBookSyncWorker
 } from './server/apnaBillBookIntegration';
 import { parseNaturalLanguageOrder, generateFMCGInsights, lookupProductByBarcode } from './server/gemini';
@@ -4131,6 +4132,38 @@ app.post('/api/billbook/check-stock', async (req, res) => {
   }
   const result = await checkBillBookLiveStock(rawItems);
   return res.status(result.ok ? 200 : result.source === 'unreachable' ? 502 : 409).json(result);
+});
+
+app.get('/api/billbook/order-sync-status', requireRoles(['admin']), (req: any, res) => {
+  if (!['signed_bearer', 'signed_cookie', 'supabase'].includes(req.authSource)) {
+    return res.status(401).json({ ok: false, error: 'Verified Admin session required.' });
+  }
+  return res.json({ ok: true, ...getOrderSyncQueueSnapshot() });
+});
+
+app.post('/api/billbook/orders/:id/sync', requireRoles(['admin']), async (req: any, res) => {
+  if (!['signed_bearer', 'signed_cookie', 'supabase'].includes(req.authSource)) {
+    return res.status(401).json({ ok: false, error: 'Verified Admin session required.' });
+  }
+  const orderId = String(req.params.id || '').trim();
+  if (!orderId || !/^[a-zA-Z0-9_-]{3,120}$/.test(orderId)) {
+    return res.status(400).json({ ok: false, error: 'Valid order ID required.' });
+  }
+  const sbClient = getSupabaseWriteClient(req);
+  const order = await fetchOrderByIdAuthoritative(orderId, sbClient);
+  if (!order) {
+    return res.status(404).json({ ok: false, error: 'Order not found.' });
+  }
+  const result = await dispatchApnaBillBookWebhook(
+    'order.created',
+    order,
+    { manualAdminPush: true },
+    { sourcePath: 'manual' }
+  );
+  return res.status(result.sent ? 200 : result.skipped ? 503 : 502).json({
+    ok: Boolean(result.sent),
+    ...result
+  });
 });
 
 // Product Recovery Scanner: scans local orders, inventory logs, backup files, and Supabase history

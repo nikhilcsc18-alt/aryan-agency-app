@@ -12,7 +12,9 @@ import {
   CheckCircle2, 
   ShieldAlert,
   FileText,
-  Minus
+  Minus,
+  RefreshCw,
+  Link2
 } from 'lucide-react';
 import { Product, InventoryMovement } from '../types';
 import { formatINR } from '../lib/api';
@@ -24,6 +26,7 @@ interface InventoryViewProps {
   inventoryLogs: InventoryMovement[];
   onInwardStock: (data: any) => Promise<void>;
   onOutwardStock?: (data: any) => Promise<void>;
+  onRefreshInventory?: () => Promise<void>;
   preselectedProductId?: string;
 }
 
@@ -32,6 +35,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   inventoryLogs,
   onInwardStock,
   onOutwardStock,
+  onRefreshInventory,
   preselectedProductId
 }) => {
   const { isAdmin } = useAuth();
@@ -39,6 +43,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isInwardModalOpen, setIsInwardModalOpen] = useState(false);
   const [isOutwardModalOpen, setIsOutwardModalOpen] = useState(false);
+  const [isSyncingLive, setIsSyncingLive] = useState(false);
+
+  const linkedProducts = products.filter(p => p.catalogSource === 'apna_billbook' || p.billBookProductId !== undefined);
+  const linkedCount = linkedProducts.length;
+  const inStockCount = products.filter(p => !isProductOutOfStock(p)).length;
+  const outOfStockCount = products.length - inStockCount;
+  const isQtyHiddenByBillBook = linkedCount > 0 && linkedProducts.every(p => p.stockSharingEnabled === false && p.availableStock === undefined);
+
+  const handleSyncLiveInventory = async () => {
+    if (!onRefreshInventory || isSyncingLive) return;
+    setIsSyncingLive(true);
+    try {
+      await onRefreshInventory();
+    } finally {
+      setIsSyncingLive(false);
+    }
+  };
 
   // Inward Form State
   const [inwardForm, setInwardForm] = useState({
@@ -148,7 +169,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
 
         {isAdmin && (
-          <div className="flex items-center space-x-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onRefreshInventory && (
+              <button
+                type="button"
+                onClick={handleSyncLiveInventory}
+                disabled={isSyncingLive}
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
+                <span>{isSyncingLive ? 'Syncing...' : 'Sync Bill Book Stock'}</span>
+              </button>
+            )}
             <button
               onClick={() => handleOpenOutward()}
               className="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors flex items-center justify-center space-x-1 cursor-pointer"
@@ -165,6 +197,43 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </button>
           </div>
         )}
+      </div>
+
+      {/* Apna Bill Book Live Inventory Link Banner */}
+      <div className={`rounded-lg border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+        linkedCount > 0
+          ? isQtyHiddenByBillBook
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
+            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          : 'bg-slate-50 border-slate-200 text-slate-700'
+      }`}>
+        <div className="flex items-start gap-2.5">
+          <Link2 className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">
+              {linkedCount > 0
+                ? `Apna Bill Book Inventory Linked · ${linkedCount}/${products.length} SKUs`
+                : 'Apna Bill Book Inventory: Not Synced Yet'}
+            </div>
+            <div className="text-[11px] opacity-90 mt-0.5">
+              {linkedCount > 0 ? (
+                isQtyHiddenByBillBook
+                  ? 'Live In Stock / Out of Stock sync चालू है। सटीक संख्या (quantity) देखने के लिए Apna Bill Book में Stock Sharing ON करें।'
+                  : 'Exact live stock quantities Apna Bill Book से ऑटो-सिंक हो रही हैं।'
+              ) : (
+                'Sync Bill Book Stock बटन दबाकर लाइव इन्वेंटरी खींचें।'
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0 text-[11px] font-semibold">
+          <span className="px-2 py-1 rounded-md bg-white/80 border border-current/15 text-emerald-700">
+            In Stock: {inStockCount}
+          </span>
+          <span className="px-2 py-1 rounded-md bg-white/80 border border-current/15 text-rose-700">
+            Out of Stock: {outOfStockCount}
+          </span>
+        </div>
       </div>
 
       {/* Critical Expiry Alert Banner */}
@@ -266,31 +335,61 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   .map((product) => {
                     const isOut = isProductOutOfStock(product);
                     const isLow = isProductLowStock(product);
-                    const val = product.currentStockCases * product.casePrice;
+                    const hasExactBillBookQty = product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock));
+                    const isBillBookLinked = product.catalogSource === 'apna_billbook' || product.billBookProductId !== undefined;
+                    const qtyHidden = isBillBookLinked && !hasExactBillBookQty;
+                    const val = hasExactBillBookQty
+                      ? Number(product.availableStock) * (Number(product.wholesalePricePiece) || 0)
+                      : qtyHidden
+                        ? 0
+                        : product.currentStockCases * product.casePrice;
 
                     return (
                       <tr key={product.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">{product.name}</div>
-                          <div className="font-mono text-[11px] text-slate-500">{product.sku}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="font-mono text-[11px] text-slate-500">{product.sku}</span>
+                            {product.billBookProductId !== undefined && (
+                              <span className="px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                BB #{String(product.billBookProductId)}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 font-semibold text-[#2563eb]">
                           {product.brand}
                         </td>
                         <td className="px-4 py-3 text-slate-700">
-                          {product.piecesPerCase} pcs / case
+                          {product.unit ? `${product.unit}` : `${product.piecesPerCase} pcs / case`}
                         </td>
                         <td className="px-4 py-3 text-center font-mono font-bold text-slate-900">
-                          {product.currentStockCases} Cases
-                          {product.currentStockLoosePcs > 0 && (
-                            <span className="text-slate-500 text-[10px] block font-normal">+{product.currentStockLoosePcs} loose pcs</span>
+                          {hasExactBillBookQty ? (
+                            <>
+                              {product.availableStock} {product.unit || 'PCS'}
+                              <span className="text-emerald-600 text-[10px] block font-sans font-semibold">Live Bill Book</span>
+                            </>
+                          ) : qtyHidden ? (
+                            <>
+                              <span className={isOut ? 'text-rose-600' : 'text-emerald-700'}>
+                                {isOut ? '0 (Out)' : 'In Stock'}
+                              </span>
+                              <span className="text-slate-400 text-[10px] block font-sans font-normal">Qty hidden in BB</span>
+                            </>
+                          ) : (
+                            <>
+                              {product.currentStockCases} Cases
+                              {product.currentStockLoosePcs > 0 && (
+                                <span className="text-slate-500 text-[10px] block font-normal">+{product.currentStockLoosePcs} loose pcs</span>
+                              )}
+                            </>
                           )}
                         </td>
                         <td className="px-4 py-3 text-center font-mono text-slate-600">
-                          {product.reorderLevelCases} Cases
+                          {qtyHidden ? '—' : `${product.reorderLevelCases} Cases`}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
-                          {formatINR(val)}
+                          {qtyHidden ? <span className="text-slate-400 font-normal">—</span> : formatINR(val)}
                         </td>
                         <td className="px-4 py-3 text-center">
                           {isOut ? (
@@ -303,7 +402,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             </span>
                           ) : (
                             <span className="status-pill status-success">
-                              Optimal
+                              In Stock
                             </span>
                           )}
                         </td>
@@ -329,18 +428,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               .map((product) => {
                 const isOut = isProductOutOfStock(product);
                 const isLow = isProductLowStock(product);
-                const val = product.currentStockCases * product.casePrice;
+                const hasExactBillBookQty = product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock));
+                const isBillBookLinked = product.catalogSource === 'apna_billbook' || product.billBookProductId !== undefined;
+                const qtyHidden = isBillBookLinked && !hasExactBillBookQty;
+                const val = hasExactBillBookQty
+                  ? Number(product.availableStock) * (Number(product.wholesalePricePiece) || 0)
+                  : qtyHidden
+                    ? 0
+                    : product.currentStockCases * product.casePrice;
 
                 return (
                   <div key={product.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between">
                       <div>
-                        <span className="text-[10px] font-bold text-[#2563eb] uppercase bg-blue-50 px-1.5 py-0.5 rounded">
-                          {product.brand}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-[#2563eb] uppercase bg-blue-50 px-1.5 py-0.5 rounded">
+                            {product.brand}
+                          </span>
+                          {product.billBookProductId !== undefined && (
+                            <span className="text-[10px] font-mono font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                              BB #{String(product.billBookProductId)}
+                            </span>
+                          )}
+                        </div>
                         <h4 className="font-bold text-slate-900 text-sm mt-1">{product.name}</h4>
                         <div className="text-[11px] text-slate-500 font-mono">
-                          {product.sku} • {product.piecesPerCase} pcs/case
+                          {product.sku} • {product.unit || `${product.piecesPerCase} pcs/case`}
                         </div>
                       </div>
                       {isOut ? (
@@ -349,7 +462,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </span>
                       ) : (
                         <span className={`status-pill text-[10px] ${isLow ? 'status-warning' : 'status-success'}`}>
-                          {isLow ? 'Low Stock' : 'Optimal'}
+                          {isLow ? 'Low Stock' : 'In Stock'}
                         </span>
                       )}
                     </div>
@@ -358,19 +471,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <div>
                         <span className="text-[10px] text-slate-500">Available Stock:</span>
                         <div className="font-mono font-bold text-slate-900 text-sm">
-                          {product.currentStockCases} Cases
+                          {hasExactBillBookQty
+                            ? `${product.availableStock} ${product.unit || 'PCS'}`
+                            : qtyHidden
+                              ? (isOut ? 'Out of Stock' : 'In Stock')
+                              : `${product.currentStockCases} Cases`}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          Reorder at {product.reorderLevelCases} cs
+                          {hasExactBillBookQty
+                            ? 'Live Apna Bill Book'
+                            : qtyHidden
+                              ? 'Enable Stock Sharing for qty'
+                              : `Reorder at ${product.reorderLevelCases} cs`}
                         </div>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] text-slate-500">Depot Valuation:</span>
+                        <span className="text-[10px] text-slate-500">Rate / Value:</span>
                         <div className="font-mono font-bold text-slate-900 text-sm">
-                          {formatINR(val)}
+                          {qtyHidden ? formatINR(product.wholesalePricePiece) : formatINR(val)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {formatINR(product.casePrice)}/cs
+                          {qtyHidden ? `per ${product.unit || 'unit'}` : `${formatINR(product.casePrice)}/cs`}
                         </div>
                       </div>
                     </div>

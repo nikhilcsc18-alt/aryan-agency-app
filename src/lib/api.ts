@@ -2465,6 +2465,66 @@ export const api = {
     } catch (err: any) {
       return { ok: false, stock: {}, error: err?.message || 'Failed to fetch live stock' };
     }
+  },
+
+  async refreshProductsFromBillBook(): Promise<Product[]> {
+    const res = await authFetch('/api/products?refresh=1');
+    if (!res.ok) {
+      throw new Error(`Failed to refresh inventory (HTTP ${res.status})`);
+    }
+    const list = await res.json();
+    if (!Array.isArray(list)) {
+      throw new Error('Invalid catalog response from server');
+    }
+    return list.map((p: any) => ({
+      ...p,
+      sku: p.sku || p.product_sku || p.productSku || p.code || p.item_code || ''
+    }));
+  },
+
+  async getOrderSyncStatus(): Promise<{
+    ok: boolean;
+    businessId?: string;
+    summary?: { total: number; synced: number; pendingRetry: number; failed: number; needsMapping: number };
+    byOrderId?: Record<string, {
+      externalOrderId: string;
+      orderNumber: string;
+      deliveryStatus: 'synced' | 'pending_retry' | 'failed';
+      needsMapping: boolean;
+      attempts: number;
+      lastAttemptAt?: string;
+      lastStatusCode?: number;
+      lastError?: string;
+    }>;
+  }> {
+    try {
+      const res = await authFetch('/api/billbook/order-sync-status');
+      if (!res.ok) return { ok: false };
+      return await res.json();
+    } catch {
+      return { ok: false };
+    }
+  },
+
+  async pushOrderToBillBook(orderId: string): Promise<{
+    ok: boolean;
+    sent?: boolean;
+    statusCode?: number;
+    error?: string;
+    duplicate?: boolean;
+  }> {
+    const res = await authFetch(`/api/billbook/orders/${encodeURIComponent(orderId)}/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: Boolean(data?.ok ?? data?.sent ?? res.ok),
+      sent: Boolean(data?.sent),
+      statusCode: data?.statusCode ?? res.status,
+      duplicate: Boolean(data?.duplicate),
+      error: data?.error
+    };
   }
 };
 

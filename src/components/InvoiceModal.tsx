@@ -26,6 +26,8 @@ import {
   InvoicePrintPortal,
   PrintableInvoiceDocument
 } from './PrintableInvoiceDocument';
+import { RetailerOrderStatusModal } from './RetailerOrderStatusModal';
+import { useAuth } from '../context/AuthContext';
 
 interface InvoiceModalProps {
   order: Order | null;
@@ -38,6 +40,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   onClose,
   onOpenPrintStudio
 }) => {
+  const { isRetailer } = useAuth();
   const { settings: distributorSettings } = useDistributorSettings();
   const { settings: savedPrintSettings } = useInvoicePrintSettings();
   const [localSettings, setLocalSettings] = useState<InvoicePrintSettings>(savedPrintSettings);
@@ -50,6 +53,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   }, [savedPrintSettings, order?.id]);
 
   if (!order) return null;
+
+  // Customer / Retailer Mobile App: show clean animated e-commerce order status + PDF download ONLY (no print studio)
+  if (isRetailer) {
+    return <RetailerOrderStatusModal order={order} onClose={onClose} />;
+  }
 
   const paperDims = getPaperDimensionsMm(localSettings);
   const isThermal = localSettings.template === 'thermal_receipt' || paperDims.isRoll;

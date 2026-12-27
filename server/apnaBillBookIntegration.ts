@@ -1853,6 +1853,45 @@ export async function dispatchTestOrderWebhook() {
   };
 }
 
+export function getOrderSyncQueueSnapshot() {
+  const byOrderId: Record<string, {
+    externalOrderId: string;
+    orderNumber: string;
+    deliveryStatus: OrderSyncQueueRecord['deliveryStatus'];
+    needsMapping: boolean;
+    attempts: number;
+    lastAttemptAt?: string;
+    lastStatusCode?: number;
+    lastError?: string;
+  }> = {};
+
+  for (const q of store.syncQueue) {
+    if (q.event !== 'order.created') continue;
+    byOrderId[q.externalOrderId] = {
+      externalOrderId: q.externalOrderId,
+      orderNumber: q.orderNumber,
+      deliveryStatus: q.deliveryStatus,
+      needsMapping: q.needsMapping,
+      attempts: q.attempts,
+      lastAttemptAt: q.lastAttemptAt,
+      lastStatusCode: q.lastStatusCode,
+      lastError: q.lastError
+    };
+  }
+
+  return {
+    businessId: getConfiguredBusinessId(),
+    summary: {
+      total: store.syncQueue.length,
+      synced: store.syncQueue.filter(q => q.deliveryStatus === 'synced').length,
+      pendingRetry: store.syncQueue.filter(q => q.deliveryStatus === 'pending_retry').length,
+      failed: store.syncQueue.filter(q => q.deliveryStatus === 'failed').length,
+      needsMapping: store.syncQueue.filter(q => q.needsMapping).length
+    },
+    byOrderId
+  };
+}
+
 export async function processDueRetries(forceAll = false): Promise<{
   checked: number;
   succeeded: number;
