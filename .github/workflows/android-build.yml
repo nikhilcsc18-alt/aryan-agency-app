@@ -12,6 +12,10 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: android-apk-build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -150,35 +154,129 @@ jobs:
 
       - name: Update version.json, apk-meta.json, and website APK on main
         env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK_FILE_SIZE: ${{ env.apk_size }}
           EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 || '5F:80:8D:01:C9:D1:6F:17:EA:71:1D:8E:2E:6B:40:74:14:CC:69:5D:7D:F3:F8:76:38:42:D2:54:3A:0D:AC:0E' }}
         run: |
+          set -euo pipefail
+
+          # 1. Preserve the verified signed APK outside the Git working tree
+          if [ ! -s aryan-agency-app.apk ]; then
+            echo "FATAL: Built APK aryan-agency-app.apk is missing or empty."
+            exit 1
+          fi
+          TMP_APK="${RUNNER_TEMP}/aryan-agency-app.apk"
+          cp -f aryan-agency-app.apk "$TMP_APK"
+
+          # 2. Configure Git bot identity
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # 3. Safely stash any build-time tracked changes (e.g., build.gradle, Capacitor sync)
+          #    BEFORE rebasing so git rebase/pull never fails with unstaged changes.
+          #    Never uses git reset --hard and never discards user data.
+          echo "Working tree before synchronization:"
+          git status --short
+          STASH_CREATED=0
+          if ! git diff --quiet || ! git diff --cached --quiet; then
+            STASH_MSG="ci-build-changes-${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
+            git stash push -m "$STASH_MSG"
+            STASH_CREATED=1
+            echo "Safely stashed build-time working tree changes: $STASH_MSG"
+          fi
+
+          # Ensure working tree has no remaining staged or unstaged changes before rebase
+          if ! git diff --quiet || ! git diff --cached --quiet; then
+            echo "FATAL: Working tree still has unstaged or staged changes. Aborting rebase safely."
+            git status --short
+            exit 1
+          fi
+
+          # 4. Fetch and rebase onto latest origin/main BEFORE generating distribution files
+          git fetch origin main
+          git rebase origin/main
+
+          # 5. Now write all intended website distribution files cleanly onto rebased main
           mkdir -p public/download
-          cp -f aryan-agency-app.apk public/download/aryan-agency-app.apk
-          cat <<EOF > public/download/version.json
-          {
-            "version": "${{ steps.version.outputs.version }}",
-            "versionCode": ${{ steps.version.outputs.version_code }},
-            "downloadUrl": "https://github.com/nikhilcsc18-alt/aryan-agency-app/releases/latest/download/aryan-agency-app.apk",
-            "apkUrl": "https://aryanagency.in/download/aryan-agency-app.apk",
-            "fileSize": "${{ env.apk_size }}",
-            "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-            "releaseNotes": "Apna Store v${{ steps.version.outputs.version }} — live auto-updating app shell."
+          cp -f "$TMP_APK" public/download/aryan-agency-app.apk
+
+          python3 - <<'PY'
+          import datetime, json, os
+
+          version = os.environ["APP_VERSION"]
+          version_code = int(os.environ["APP_VERSION_CODE"])
+          file_size = os.environ["APK_FILE_SIZE"]
+          cert_sha256 = os.environ["EXPECTED_CERT_SHA256"]
+          updated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          version_meta = {
+              "version": version,
+              "versionCode": version_code,
+              "downloadUrl": "https://github.com/nikhilcsc18-alt/aryan-agency-app/releases/latest/download/aryan-agency-app.apk",
+              "apkUrl": "https://aryanagency.in/download/aryan-agency-app.apk",
+              "fileSize": file_size,
+              "updatedAt": updated_at,
+              "releaseNotes": f"Apna Store v{version} — live auto-updating app shell."
           }
-          EOF
-          cat <<EOF > public/download/apk-meta.json
-          {
-            "version": "${{ steps.version.outputs.version }}",
-            "versionCode": ${{ steps.version.outputs.version_code }},
-            "certSha256": "${EXPECTED_CERT_SHA256}"
+          apk_meta = {
+              "version": version,
+              "versionCode": version_code,
+              "certSha256": cert_sha256
           }
-          EOF
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add public/download/version.json public/download/apk-meta.json public/download/aryan-agency-app.apk
+
+          with open("public/download/version.json", "w", encoding="utf-8") as f:
+              json.dump(version_meta, f, indent=2)
+              f.write("\n")
+
+          with open("public/download/apk-meta.json", "w", encoding="utf-8") as f:
+              json.dump(apk_meta, f, indent=2)
+              f.write("\n")
+
+          print("Generated version.json:", json.dumps(version_meta))
+          print("Generated apk-meta.json:", json.dumps(apk_meta))
+          PY
+
+          # 6. Validate metadata JSON and final published APK compatibility before committing
+          python3 -m json.tool public/download/version.json > /dev/null
+          python3 -m json.tool public/download/apk-meta.json > /dev/null
+          python3 scripts/validate-release.py public/download/aryan-agency-app.apk
+
+          # 7. Stage and commit ONLY the intended distribution files together
+          git add -- public/download/version.json public/download/apk-meta.json public/download/aryan-agency-app.apk
           if git diff --staged --quiet; then
-            echo "No changes in distribution files"
-          else
-            git commit -m "chore(distribution): update APK and version.json to v${{ steps.version.outputs.version }} [skip ci]"
-            git pull --rebase origin main
-            git push origin HEAD:main
+            echo "No changes in distribution files."
+            exit 0
+          fi
+
+          git commit -m "chore(distribution): update APK and version.json to v${APP_VERSION} [skip ci]"
+
+          # 8. Push safely with retry + clean rebase if origin/main advanced concurrently
+          PUSHED=0
+          for ATTEMPT in 1 2 3; do
+            echo "Push attempt ${ATTEMPT}/3 to origin main..."
+            if git push origin HEAD:main; then
+              PUSHED=1
+              echo "Successfully pushed updated distribution files (v${APP_VERSION}) to main."
+              break
+            fi
+            if [ "$ATTEMPT" -lt 3 ]; then
+              echo "Remote main advanced; fetching and rebasing distribution commit safely..."
+              git fetch origin main
+              # -X theirs only applies to conflicts inside this distribution-only commit
+              git rebase -X theirs origin/main
+              python3 -m json.tool public/download/version.json > /dev/null
+              python3 -m json.tool public/download/apk-meta.json > /dev/null
+              python3 scripts/validate-release.py public/download/aryan-agency-app.apk
+              sleep 2
+            fi
+          done
+
+          if [ "$PUSHED" -ne 1 ]; then
+            echo "FATAL: Failed to push distribution updates to main after 3 attempts."
+            exit 1
+          fi
+
+          if [ "$STASH_CREATED" -eq 1 ]; then
+            echo "Note: Build-time working tree changes remain safely preserved in git stash (not discarded or pushed)."
           fi
