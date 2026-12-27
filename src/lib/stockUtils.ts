@@ -19,16 +19,29 @@ export function getStockLoosePcs(product: Partial<Product> | null | undefined): 
 
 export function getTotalStockPieces(product: Partial<Product> | null | undefined): number {
   if (!product) return 0;
+  if (product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock))) {
+    return Math.max(0, Number(product.availableStock));
+  }
+  const cases = getStockCases(product);
+  const loose = getStockLoosePcs(product);
   const ppc = Math.max(1, Number(product.piecesPerCase) || 1);
-  return getStockCases(product) * ppc + getStockLoosePcs(product);
+  return cases * ppc + loose;
 }
 
 export function isProductOutOfStock(product: Partial<Product> | null | undefined): boolean {
+  if (!product) return true;
+  if (product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock))) {
+    return Math.max(0, Number(product.availableStock)) <= 0;
+  }
+  if (typeof product.inStock === 'boolean') {
+    return !product.inStock;
+  }
   return getTotalStockPieces(product) <= 0;
 }
 
 export function isProductLowStock(product: Partial<Product> | null | undefined): boolean {
   if (!product || isProductOutOfStock(product)) return false;
+  if (product.availableStock === undefined && product.inStock === true) return false;
   const cases = getStockCases(product);
   const reorder = Math.max(0, Number(product.reorderLevelCases) || 0);
   return cases <= reorder;

@@ -7,9 +7,12 @@ import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { db, isSyntheticDemoProduct, normalizeIndianPhoneDigits } from './server/db';
 import {
+  checkBillBookLiveStock,
   createApnaBillBookRouter,
   dispatchApnaBillBookWebhook,
   dispatchTestOrderWebhook,
+  fetchBillBookCatalog,
+  fetchBillBookStockRaw,
   fetchOrderByIdAuthoritative,
   startApnaBillBookSyncWorker
 } from './server/apnaBillBookIntegration';
@@ -4033,9 +4036,27 @@ app.get('/api/reports', requireRoles(['admin', 'accounts', 'salesman']), (req, r
   }
 });
 
-// Products — Supabase is the authoritative source of truth whenever configured;
-// local db.json only acts as an atomic cache/fallback with zero synthetic demo products.
+// Products — Apna Bill Book Production (businessId=1) is the single source of truth whenever configured;
+// falls back gracefully to Supabase / local db.json cache only when unreachable or unconfigured.
 app.get('/api/products', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const bbCatalog = await fetchBillBookCatalog({ forceRefresh });
+    if (bbCatalog.ok && Array.isArray(bbCatalog.products) && bbCatalog.products.length > 0) {
+      res.setHeader('X-Products-Source', 'apna-billbook');
+      res.setHeader('X-BillBook-Business-Id', bbCatalog.businessId);
+      if (bbCatalog.cached) {
+        res.setHeader('X-Catalog-Cache', 'hit');
+      }
+      return res.json(bbCatalog.products);
+    }
+    if (!bbCatalog.ok && bbCatalog.error && !bbCatalog.error.includes('not configured')) {
+      console.log('[GET /api/products] Apna Bill Book fallback:', bbCatalog.error);
+    }
+  } catch (err: any) {
+    console.log('[GET /api/products] Apna Bill Book catalog error:', err?.message || err);
+  }
+
   if (supabaseServer) {
     try {
       const supaProducts = await fetchProductsFromSupabase(supabaseAdminServer || supabaseServer);
@@ -4056,6 +4077,60 @@ app.get('/api/products', async (req, res) => {
     sku: p.sku || (p as any).product_sku || (p as any).productSku || ''
   }));
   res.json(products);
+});
+
+// Server-side Apna Bill Book Production proxies (APNA_BILLBOOK_API_KEY never leaves the server)
+app.get('/api/billbook/catalog', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const result = await fetchBillBookCatalog({ forceRefresh });
+  return res.status(result.ok ? 200 : result.statusCode || 502).json({
+    ok: result.ok,
+    source: result.ok ? 'apna_billbook' : 'unavailable',
+    businessId: result.businessId,
+    cached: Boolean(result.cached),
+    count: result.products.length,
+    error: result.error,
+    data: result.products
+  });
+});
+
+app.get('/api/billbook/stock', async (req, res) => {
+  const rawIds = String(req.query.ids || '').trim();
+  const ids = rawIds
+    .split(',')
+    .map(x => x.trim())
+    .filter(x => /^[a-zA-Z0-9_-]{1,80}$/.test(x))
+    .slice(0, 100);
+  if (ids.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Provide comma-separated ids query param.' });
+  }
+  const result = await fetchBillBookStockRaw(ids);
+  const stockMap: Record<string, number> = {};
+  const inStockMap: Record<string, boolean> = {};
+  result.stockById.forEach((v, k) => {
+    stockMap[k] = v;
+  });
+  result.inStockById.forEach((v, k) => {
+    inStockMap[k] = v;
+  });
+  return res.status(result.ok ? 200 : result.statusCode || 502).json({
+    ok: result.ok,
+    source: result.ok ? 'apna_billbook' : 'unavailable',
+    businessId: result.businessId,
+    stockSharingEnabled: result.stockSharingEnabled,
+    stock: stockMap,
+    inStock: inStockMap,
+    error: result.error
+  });
+});
+
+app.post('/api/billbook/check-stock', async (req, res) => {
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (rawItems.length === 0) {
+    return res.status(400).json({ ok: false, error: 'items array is required.' });
+  }
+  const result = await checkBillBookLiveStock(rawItems);
+  return res.status(result.ok ? 200 : result.source === 'unreachable' ? 502 : 409).json(result);
 });
 
 // Product Recovery Scanner: scans local orders, inventory logs, backup files, and Supabase history
@@ -5403,7 +5478,7 @@ app.get('/api/orders/:id', (req, res) => {
   res.json(order);
 });
 
-app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer']), (req, res) => {
+app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer']), async (req, res) => {
   const rawOrder = req.body;
   const orderId = (rawOrder.id && rawOrder.id !== 'null' && rawOrder.id !== 'undefined')
     ? rawOrder.id
@@ -5503,7 +5578,9 @@ app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer
       igstAmount: 0,
       totalAmount: +netGross.toFixed(2),
       schemeApplied,
-      freePcsAwarded
+      freePcsAwarded,
+      billBookProductId: item.billBookProductId ?? product?.billBookProductId,
+      unit: item.unit || product?.unit || 'PCS'
     };
   });
 
@@ -5592,6 +5669,27 @@ app.post('/api/orders', requireRoles(['admin', 'salesman', 'accounts', 'retailer
     paymentVerifiedAt: paymentVerificationStatus === 'verified' ? new Date().toISOString() : undefined,
     notes: rawOrder.notes
   };
+
+  // Live stock check against Apna Bill Book Production before confirming order
+  if (calculatedItems.length > 0) {
+    const liveStock = await checkBillBookLiveStock(
+      calculatedItems.map(it => ({
+        productId: it.productId,
+        billBookProductId: it.billBookProductId,
+        sku: it.sku,
+        name: it.productName,
+        quantity: it.totalPieces
+      }))
+    );
+    if (!liveStock.ok && liveStock.source === 'apna_billbook' && liveStock.insufficientItems.length > 0) {
+      const first = liveStock.insufficientItems[0];
+      return res.status(409).json({
+        error: `Insufficient live stock for ${first.name} (Available: ${first.availableStock ?? 0}, Requested: ${first.requestedQty}).`,
+        code: 'INSUFFICIENT_LIVE_STOCK',
+        insufficientItems: liveStock.insufficientItems
+      });
+    }
+  }
 
   const saved = db.saveOrder(order);
 

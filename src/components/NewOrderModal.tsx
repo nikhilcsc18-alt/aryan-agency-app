@@ -253,7 +253,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         igstAmount: 0,
         totalAmount: b.netLine,
         schemeApplied: b.schemeTitle || undefined,
-        freePcsAwarded: b.freePcs || undefined
+        freePcsAwarded: b.freePcs || undefined,
+        billBookProductId: p.billBookProductId,
+        unit: p.unit || 'PCS'
       };
     });
 

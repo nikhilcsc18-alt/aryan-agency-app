@@ -792,25 +792,31 @@ export const api = {
     ];
   },
 
-  // Products — Single Source of Truth (Supabase directly, or via backend /api/products Supabase proxy)
+  // Products — Single Source of Truth (Apna Bill Book Production via /api/products, with Supabase fallback)
   async getProducts(): Promise<Product[]> {
     let list: Product[] | null = null;
-    if (isSupabaseConfigured) {
+    try {
+      const apiList = await safeJsonFetch<Product[] | null>('/api/products', {}, null);
+      if (Array.isArray(apiList) && apiList.length > 0) {
+        list = apiList;
+      }
+    } catch (e) {
+      console.warn('Backend /api/products fetch failed, trying Supabase fallback:', e);
+    }
+    if (list === null && isSupabaseConfigured) {
       try {
         const products = await supabaseService.getProducts();
-        // When Supabase succeeds (even if 0 products), treat it as authoritative —
-        // never fall back to a stale/different dataset.
         if (Array.isArray(products)) {
           list = products;
         }
       } catch (e) {
-        console.warn('Supabase getProducts failed, trying backend API proxy:', e);
+        console.warn('Supabase getProducts fallback failed:', e);
       }
     }
     if (list === null) {
-      const apiList = await safeJsonFetch<Product[] | null>('/api/products', {}, null);
-      if (Array.isArray(apiList)) {
-        list = apiList;
+      const retryList = await safeJsonFetch<Product[] | null>('/api/products', {}, null);
+      if (Array.isArray(retryList)) {
+        list = retryList;
       } else {
         throw new Error('Could not load products from server or database.');
       }
@@ -2387,6 +2393,77 @@ export const api = {
         statusCode: res.status,
         error: text.slice(0, 200) || `HTTP ${res.status}`
       };
+    }
+  },
+
+  async checkLiveStock(items: Array<{
+    productId?: string;
+    billBookProductId?: string | number;
+    sku?: string;
+    name?: string;
+    quantity: number;
+  }>): Promise<{
+    ok: boolean;
+    source: 'apna_billbook' | 'unconfigured' | 'unreachable';
+    businessId?: string;
+    items: Array<{
+      productId: string;
+      billBookProductId: string | number | null;
+      sku: string;
+      name: string;
+      requestedQty: number;
+      availableStock: number | null;
+      inStock: boolean;
+      sufficient: boolean;
+    }>;
+    insufficientItems: Array<{
+      productId: string;
+      billBookProductId: string | number | null;
+      sku: string;
+      name: string;
+      requestedQty: number;
+      availableStock: number | null;
+      inStock: boolean;
+      sufficient: boolean;
+    }>;
+    error?: string;
+  }> {
+    try {
+      const res = await authFetch('/api/billbook/check-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items })
+      });
+      const data = await res.json();
+      return data;
+    } catch (err: any) {
+      return {
+        ok: false,
+        source: 'unreachable',
+        items: [],
+        insufficientItems: [],
+        error: err?.message || 'Unable to reach live stock service'
+      };
+    }
+  },
+
+  async getLiveStockByIds(ids: Array<string | number>): Promise<{
+    ok: boolean;
+    stock: Record<string, number>;
+    error?: string;
+  }> {
+    const clean = ids.map(x => String(x || '').trim()).filter(Boolean);
+    if (clean.length === 0) return { ok: true, stock: {} };
+    try {
+      const res = await authFetch(`/api/billbook/stock?ids=${encodeURIComponent(clean.join(','))}`);
+      const data = await res.json();
+      return {
+        ok: Boolean(data?.ok),
+        stock: data?.stock || {},
+        error: data?.error
+      };
+    } catch (err: any) {
+      return { ok: false, stock: {}, error: err?.message || 'Failed to fetch live stock' };
     }
   }
 };

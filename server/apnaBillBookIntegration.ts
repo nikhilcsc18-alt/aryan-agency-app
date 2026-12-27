@@ -135,10 +135,27 @@ function getConfiguredWebhookSecret(): string {
   return (process.env.APNA_BILLBOOK_WEBHOOK_SECRET || '').trim();
 }
 
-const DEFAULT_APNA_BILLBOOK_WEBHOOK_URL = 'https://apna-bill-book.ai.studio/api/webhooks/apna-store/orders';
+const DEFAULT_APNA_BILLBOOK_BASE_URL = 'https://apna-bill-book.ai.studio';
+const DEFAULT_APNA_BILLBOOK_WEBHOOK_URL = `${DEFAULT_APNA_BILLBOOK_BASE_URL}/api/webhooks/apna-store/orders`;
+const CATALOG_CACHE_TTL_MS = 30_000;
 
 function getConfiguredWebhookUrl(): string {
   return (process.env.APNA_BILLBOOK_WEBHOOK_URL || '').trim() || DEFAULT_APNA_BILLBOOK_WEBHOOK_URL;
+}
+
+export function getApnaBillBookBaseUrl(): string {
+  const explicit = (process.env.APNA_BILLBOOK_BASE_URL || '').trim();
+  if (explicit && /^https:\/\//i.test(explicit)) {
+    return explicit.replace(/\/+$/, '');
+  }
+  const webhookUrl = getConfiguredWebhookUrl();
+  try {
+    const parsed = new URL(webhookUrl);
+    if (parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {}
+  return DEFAULT_APNA_BILLBOOK_BASE_URL;
 }
 
 export function getConfiguredBusinessId(): string {
@@ -728,7 +745,537 @@ function extractTenDigitMobile(raw?: string): string {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+interface BillBookCatalogCache {
+  fetchedAt: number;
+  businessId: string;
+  products: Product[];
+}
+
+let catalogCache: BillBookCatalogCache | null = null;
+
+function mapBillBookCategory(rawCategory?: string): Product['category'] {
+  const val = String(rawCategory || '').trim().toLowerCase();
+  if (val.includes('biscuit') || val.includes('bakery') || val.includes('cookie')) return 'Biscuits & Bakery';
+  if (val.includes('snack') || val.includes('namkeen') || val.includes('chips')) return 'Snacks & Namkeen';
+  if (val.includes('beverag') || val.includes('drink') || val.includes('juice') || val.includes('tea') || val.includes('coffee')) return 'Beverages';
+  if (val.includes('personal') || val.includes('soap') || val.includes('shampoo') || val.includes('tooth') || val.includes('skin')) return 'Personal Care';
+  if (val.includes('home care') || val.includes('homecare')) return 'Home Care';
+  if (val.includes('house') || val.includes('hygien') || val.includes('clean') || val.includes('deterg')) return 'Household & Hygiene';
+  if (val.includes('dairy') || val.includes('milk') || val.includes('cheese') || val.includes('butter')) return 'Dairy & Refrigerated';
+  if (val.includes('choc') || val.includes('confect') || val.includes('candy') || val.includes('sweet')) return 'Confectionery & Chocolates';
+  if (val.includes('baby') || val.includes('diaper')) return 'Baby Care';
+  if (val.includes('spice') || val.includes('staple') || val.includes('food') || val.includes('grain') || val.includes('oil') || val.includes('masala')) return 'Spices & Staples';
+  return (String(rawCategory || '').trim() || 'Spices & Staples') as Product['category'];
+}
+
+function normalizeBillBookProduct(
+  raw: any,
+  localProducts: Product[],
+  stockSharingEnabled?: boolean
+): Product | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawBbId = raw.billBookProductId ?? raw.bill_book_product_id ?? raw.productId ?? raw.product_id ?? raw.id;
+  if (rawBbId === undefined || rawBbId === null || String(rawBbId).trim() === '') return null;
+  const bbIdStr = String(rawBbId).trim();
+  const sku = String(raw.sku ?? raw.itemCode ?? raw.item_code ?? raw.code ?? '').trim();
+  const name = String(raw.name ?? raw.productName ?? raw.product_name ?? raw.itemName ?? raw.title ?? 'Product').trim();
+  const nameKey = name.toLowerCase();
+
+  const existing = localProducts.find(p =>
+    (p.billBookProductId !== undefined && String(p.billBookProductId) === bbIdStr) ||
+    p.id === bbIdStr ||
+    (sku && p.sku && p.sku.toLowerCase() === sku.toLowerCase()) ||
+    (p.name && p.name.trim().toLowerCase() === nameKey)
+  );
+
+  const rawAvailStock = raw.availableStock ?? raw.available_stock ?? raw.currentStock ?? raw.current_stock ?? raw.stockQty ?? raw.stock_qty ?? raw.stock ?? raw.quantity ?? raw.qty;
+  const hasNumericStock = rawAvailStock !== undefined && rawAvailStock !== null && rawAvailStock !== '' && Number.isFinite(Number(rawAvailStock));
+  const availableStock = hasNumericStock ? Math.max(0, Number(rawAvailStock)) : undefined;
+  const explicitInStock = typeof raw.inStock === 'boolean' ? raw.inStock : undefined;
+  const inStock = hasNumericStock
+    ? (availableStock as number) > 0
+    : explicitInStock !== undefined
+      ? explicitInStock
+      : true;
+
+  const ppc = Math.max(1, Number(raw.piecesPerCase ?? raw.pieces_per_case ?? raw.conversionFactor ?? existing?.piecesPerCase ?? 1) || 1);
+
+  const explicitCases = raw.currentStockCases ?? raw.stockCases ?? raw.stock_cases;
+  const explicitLoose = raw.currentStockLoosePcs ?? raw.stockLoosePcs ?? raw.stock_loose_pcs;
+  const currentStockCases = explicitCases !== undefined && Number.isFinite(Number(explicitCases))
+    ? Math.max(0, Number(explicitCases))
+    : hasNumericStock
+      ? Math.floor((availableStock as number) / ppc)
+      : inStock
+        ? Math.max(1, Number(existing?.currentStockCases) || 50)
+        : 0;
+  const currentStockLoosePcs = explicitLoose !== undefined && Number.isFinite(Number(explicitLoose))
+    ? Math.max(0, Number(explicitLoose))
+    : hasNumericStock
+      ? (availableStock as number) % ppc
+      : 0;
+
+  const wholesalePrice = Number(
+    raw.wholesalePricePiece ?? raw.wholesalePrice ?? raw.salePrice ?? raw.sale_price ??
+    raw.sellingPrice ?? raw.selling_price ?? raw.rate ?? raw.price ?? existing?.wholesalePricePiece ?? 0
+  ) || 0;
+  const mrpPiece = Number(raw.mrpPiece ?? raw.mrp ?? existing?.mrpPiece ?? wholesalePrice) || wholesalePrice;
+  const casePrice = Number(raw.casePrice ?? raw.case_price ?? 0) || +(wholesalePrice * ppc).toFixed(2);
+  const gstRate = Number.isFinite(Number(raw.gstRate ?? raw.gst_rate ?? raw.taxRate ?? raw.tax_rate))
+    ? Number(raw.gstRate ?? raw.gst_rate ?? raw.taxRate ?? raw.tax_rate)
+    : (existing?.gstRate ?? 0);
+
+  const rawImage = String(raw.imageUrl ?? raw.image_url ?? raw.image ?? raw.thumbnail ?? '').trim();
+  const imageUrl = rawImage || existing?.imageUrl || '';
+
+  return {
+    ...(existing ? existing : {}),
+    id: existing?.id || `bb_${bbIdStr}`,
+    billBookProductId: rawBbId,
+    sku: sku || existing?.sku || `BB-${bbIdStr}`,
+    barcode: String(raw.barcode ?? raw.bar_code ?? existing?.barcode ?? '').trim() || undefined,
+    name,
+    brand: String(raw.brand ?? raw.brandName ?? existing?.brand ?? '').trim() || 'General',
+    category: mapBillBookCategory(raw.category ?? raw.categoryName ?? existing?.category),
+    hsnCode: String(raw.hsnCode ?? raw.hsn_code ?? raw.hsn ?? existing?.hsnCode ?? '').trim(),
+    gstRate,
+    piecesPerCase: ppc,
+    mrpPiece: +mrpPiece.toFixed(2),
+    wholesalePricePiece: +wholesalePrice.toFixed(2),
+    casePrice: +casePrice.toFixed(2),
+    currentStockCases,
+    currentStockLoosePcs,
+    availableStock,
+    inStock,
+    stockSharingEnabled: typeof stockSharingEnabled === 'boolean' ? stockSharingEnabled : hasNumericStock,
+    reorderLevelCases: Number(raw.reorderLevelCases ?? raw.reorderLevel ?? existing?.reorderLevelCases ?? 2) || 2,
+    imageUrl,
+    batches: existing?.batches || [],
+    description: String(raw.description ?? existing?.description ?? '').trim() || undefined,
+    unit: normalizeUnitCode(raw.unit ?? raw.uom ?? existing?.unit ?? 'PCS'),
+    packSize: String(raw.packSize ?? raw.pack_size ?? existing?.packSize ?? '').trim() || undefined,
+    manufacturer: String(raw.manufacturer ?? existing?.manufacturer ?? '').trim() || undefined,
+    subCategory: String(raw.subCategory ?? existing?.subCategory ?? '').trim() || undefined,
+    packingOptions: existing?.packingOptions,
+    activeScheme: existing?.activeScheme,
+    catalogSource: 'apna_billbook'
+  };
+}
+
+export async function fetchBillBookCatalog(options?: { forceRefresh?: boolean }): Promise<{
+  ok: boolean;
+  businessId: string;
+  products: Product[];
+  cached?: boolean;
+  error?: string;
+  statusCode?: number;
+}> {
+  const apiKey = getConfiguredApiKey();
+  const businessId = getConfiguredBusinessId();
+  if (!apiKey) {
+    return {
+      ok: false,
+      businessId,
+      products: [],
+      error: 'APNA_BILLBOOK_API_KEY is not configured.'
+    };
+  }
+
+  if (
+    !options?.forceRefresh &&
+    catalogCache &&
+    catalogCache.businessId === businessId &&
+    Date.now() - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS
+  ) {
+    return {
+      ok: true,
+      businessId,
+      products: catalogCache.products,
+      cached: true
+    };
+  }
+
+  const targetUrl = `${getApnaBillBookBaseUrl()}/api/integration/v1/catalog?businessId=${encodeURIComponent(businessId)}`;
+  const validated = await validateOutboundWebhookUrl(targetUrl);
+  if ('error' in validated) {
+    return { ok: false, businessId, products: [], error: validated.error };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const resp = await fetch(validated.url.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+        'X-Business-Id': businessId
+      },
+      redirect: 'error',
+      signal: controller.signal
+    });
+    clearTimeout(timeout);
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        businessId,
+        products: [],
+        statusCode: resp.status,
+        error: `Apna Bill Book catalog responded with HTTP ${resp.status}`
+      };
+    }
+
+    const json: any = await resp.json();
+    const rawList: any[] = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.items)
+        ? json.items
+        : Array.isArray(json?.products)
+          ? json.products
+          : Array.isArray(json?.catalog)
+            ? json.catalog
+            : Array.isArray(json?.data)
+              ? json.data
+              : [];
+
+    const stockSharingEnabled = typeof json?.stockSharingEnabled === 'boolean'
+      ? json.stockSharingEnabled
+      : undefined;
+    const localProducts = db.getProducts();
+    const normalized = rawList
+      .map(item => normalizeBillBookProduct(item, localProducts, stockSharingEnabled))
+      .filter((p): p is Product => Boolean(p));
+
+    catalogCache = {
+      fetchedAt: Date.now(),
+      businessId,
+      products: normalized
+    };
+
+    return {
+      ok: true,
+      businessId,
+      products: normalized,
+      statusCode: resp.status
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      businessId,
+      products: [],
+      error: err?.name === 'AbortError'
+        ? 'Apna Bill Book catalog request timed out after 10s'
+        : (err?.message || 'Failed to fetch Apna Bill Book catalog')
+    };
+  }
+}
+
+export function resolveBillBookProductId(
+  item: { billBookProductId?: string | number; productId?: string; sku?: string },
+  localProducts?: Product[]
+): string | number | null {
+  if (item.billBookProductId !== undefined && item.billBookProductId !== null && String(item.billBookProductId).trim() !== '') {
+    return item.billBookProductId;
+  }
+
+  const skuLower = String(item.sku || '').trim().toLowerCase();
+  const prodId = String(item.productId || '').trim();
+
+  if (catalogCache?.products?.length) {
+    const cachedMatch = catalogCache.products.find(p =>
+      (prodId && (p.id === prodId || String(p.billBookProductId) === prodId)) ||
+      (skuLower && p.sku && p.sku.toLowerCase() === skuLower)
+    );
+    if (cachedMatch?.billBookProductId !== undefined && cachedMatch.billBookProductId !== null) {
+      return cachedMatch.billBookProductId;
+    }
+  }
+
+  const list = localProducts || db.getProducts();
+  const localMatch = list.find(p =>
+    (prodId && p.id === prodId) ||
+    (skuLower && p.sku && p.sku.toLowerCase() === skuLower)
+  );
+  if (localMatch?.billBookProductId !== undefined && localMatch.billBookProductId !== null && String(localMatch.billBookProductId).trim() !== '') {
+    return localMatch.billBookProductId;
+  }
+
+  const mapped = getMappingForProduct(prodId, item.sku);
+  if (mapped?.externalProductId) {
+    return mapped.externalProductId;
+  }
+
+  if (prodId.startsWith('bb_') && prodId.length > 3) {
+    return prodId.slice(3);
+  }
+
+  return null;
+}
+
+export interface LiveStockCheckItemInput {
+  productId?: string;
+  billBookProductId?: string | number;
+  sku?: string;
+  name?: string;
+  quantity: number;
+}
+
+export interface LiveStockCheckItemResult {
+  productId: string;
+  billBookProductId: string | number | null;
+  sku: string;
+  name: string;
+  requestedQty: number;
+  availableStock: number | null;
+  inStock: boolean;
+  sufficient: boolean;
+}
+
+export interface LiveStockCheckResponse {
+  ok: boolean;
+  checkedAt: string;
+  source: 'apna_billbook' | 'unconfigured' | 'unreachable';
+  businessId: string;
+  items: LiveStockCheckItemResult[];
+  insufficientItems: LiveStockCheckItemResult[];
+  error?: string;
+  statusCode?: number;
+}
+
+export async function fetchBillBookStockRaw(ids: string[]): Promise<{
+  ok: boolean;
+  businessId: string;
+  stockSharingEnabled?: boolean;
+  stockById: Map<string, number>;
+  inStockById: Map<string, boolean>;
+  raw?: any;
+  statusCode?: number;
+  error?: string;
+}> {
+  const apiKey = getConfiguredApiKey();
+  const businessId = getConfiguredBusinessId();
+  const cleanIds = Array.from(new Set(ids.map(x => String(x || '').trim()).filter(Boolean)));
+  const stockById = new Map<string, number>();
+  const inStockById = new Map<string, boolean>();
+
+  if (!apiKey) {
+    return { ok: false, businessId, stockById, inStockById, error: 'APNA_BILLBOOK_API_KEY is not configured.' };
+  }
+  if (cleanIds.length === 0) {
+    return { ok: true, businessId, stockById, inStockById };
+  }
+
+  const targetUrl = `${getApnaBillBookBaseUrl()}/api/integration/v1/stock?businessId=${encodeURIComponent(businessId)}&ids=${encodeURIComponent(cleanIds.join(','))}`;
+  const validated = await validateOutboundWebhookUrl(targetUrl);
+  if ('error' in validated) {
+    return { ok: false, businessId, stockById, inStockById, error: validated.error };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const resp = await fetch(validated.url.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+        'X-Business-Id': businessId
+      },
+      redirect: 'error',
+      signal: controller.signal
+    });
+    clearTimeout(timeout);
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        businessId,
+        stockById,
+        inStockById,
+        statusCode: resp.status,
+        error: `Apna Bill Book stock API responded with HTTP ${resp.status}`
+      };
+    }
+
+    const json: any = await resp.json();
+    const stockSharingEnabled = typeof json?.stockSharingEnabled === 'boolean'
+      ? json.stockSharingEnabled
+      : undefined;
+
+    const parseEntry = (entry: any, fallbackKey?: string) => {
+      if (entry === null || entry === undefined) return;
+      if (typeof entry === 'number' || typeof entry === 'string') {
+        if (fallbackKey && Number.isFinite(Number(entry))) {
+          const qty = Math.max(0, Number(entry));
+          stockById.set(String(fallbackKey), qty);
+          inStockById.set(String(fallbackKey), qty > 0);
+        }
+        return;
+      }
+      if (typeof entry === 'object') {
+        const idVal = entry.billBookProductId ?? entry.bill_book_product_id ?? entry.productId ?? entry.product_id ?? entry.id ?? fallbackKey;
+        const qtyVal = entry.availableStock ?? entry.available_stock ?? entry.currentStock ?? entry.current_stock ?? entry.stockQty ?? entry.stock_qty ?? entry.stock ?? entry.quantity ?? entry.qty;
+        if (idVal !== undefined && idVal !== null) {
+          const key = String(idVal);
+          if (qtyVal !== undefined && qtyVal !== null && qtyVal !== '' && Number.isFinite(Number(qtyVal))) {
+            const qty = Math.max(0, Number(qtyVal));
+            stockById.set(key, qty);
+            inStockById.set(key, qty > 0);
+          } else if (typeof entry.inStock === 'boolean') {
+            inStockById.set(key, entry.inStock);
+          }
+        }
+      }
+    };
+
+    const arr = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.items)
+        ? json.items
+        : Array.isArray(json?.stock)
+          ? json.stock
+          : Array.isArray(json?.stocks)
+            ? json.stocks
+            : Array.isArray(json?.data)
+              ? json.data
+              : null;
+
+    if (arr) {
+      for (const entry of arr) parseEntry(entry);
+    } else {
+      const mapObj = (json?.stock && typeof json.stock === 'object' ? json.stock : null)
+        || (json?.stocks && typeof json.stocks === 'object' ? json.stocks : null)
+        || (json?.data && typeof json.data === 'object' ? json.data : null)
+        || (json && typeof json === 'object' ? json : null);
+      if (mapObj) {
+        for (const [k, v] of Object.entries(mapObj)) {
+          if (k === 'businessId' || k === 'ok' || k === 'success' || k === 'timestamp' || k === 'sourceOfTruth' || k === 'stockSharingEnabled' || k === 'checkedAt' || k === 'count') continue;
+          parseEntry(v, k);
+        }
+      }
+    }
+
+    return { ok: true, businessId, stockSharingEnabled, stockById, inStockById, raw: json, statusCode: resp.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      businessId,
+      stockById,
+      inStockById,
+      error: err?.name === 'AbortError'
+        ? 'Apna Bill Book stock check timed out after 10s'
+        : (err?.message || 'Failed to check Apna Bill Book live stock')
+    };
+  }
+}
+
+export async function checkBillBookLiveStock(
+  rawItems: LiveStockCheckItemInput[]
+): Promise<LiveStockCheckResponse> {
+  const checkedAt = new Date().toISOString();
+  const businessId = getConfiguredBusinessId();
+  const localProducts = db.getProducts();
+
+  if (!getConfiguredApiKey()) {
+    return {
+      ok: true,
+      checkedAt,
+      source: 'unconfigured',
+      businessId,
+      items: [],
+      insufficientItems: [],
+      error: 'APNA_BILLBOOK_API_KEY not configured'
+    };
+  }
+
+  const resolved = (rawItems || []).map(it => {
+    const bbId = resolveBillBookProductId(it, localProducts);
+    const requestedQty = Math.max(0, Number(it.quantity) || 0);
+    return {
+      productId: String(it.productId || ''),
+      billBookProductId: bbId,
+      sku: String(it.sku || ''),
+      name: String(it.name || 'Product'),
+      requestedQty
+    };
+  });
+
+  const idsToFetch = resolved
+    .map(r => r.billBookProductId)
+    .filter((id): id is string | number => id !== null && id !== undefined && String(id).trim() !== '')
+    .map(id => String(id));
+
+  if (idsToFetch.length === 0) {
+    return {
+      ok: true,
+      checkedAt,
+      source: 'apna_billbook',
+      businessId,
+      items: resolved.map(r => ({
+        ...r,
+        availableStock: null,
+        inStock: true,
+        sufficient: true
+      })),
+      insufficientItems: []
+    };
+  }
+
+  const stockResp = await fetchBillBookStockRaw(idsToFetch);
+  if (!stockResp.ok) {
+    return {
+      ok: false,
+      checkedAt,
+      source: 'unreachable',
+      businessId,
+      items: resolved.map(r => ({
+        ...r,
+        availableStock: null,
+        inStock: false,
+        sufficient: false
+      })),
+      insufficientItems: [],
+      statusCode: stockResp.statusCode,
+      error: stockResp.error
+    };
+  }
+
+  const items: LiveStockCheckItemResult[] = resolved.map(r => {
+    const key = r.billBookProductId !== null ? String(r.billBookProductId) : '';
+    const hasNumeric = key && stockResp.stockById.has(key);
+    const availableStock = hasNumeric ? (stockResp.stockById.get(key) as number) : null;
+    const hasInStockFlag = key && stockResp.inStockById.has(key);
+    const inStock = hasNumeric
+      ? (availableStock as number) > 0
+      : hasInStockFlag
+        ? (stockResp.inStockById.get(key) as boolean)
+        : true;
+    const sufficient = availableStock !== null
+      ? availableStock >= r.requestedQty
+      : inStock;
+    return {
+      ...r,
+      availableStock,
+      inStock,
+      sufficient
+    };
+  });
+
+  const insufficientItems = items.filter(i => !i.sufficient);
+  return {
+    ok: insufficientItems.length === 0,
+    checkedAt,
+    source: 'apna_billbook',
+    businessId,
+    items,
+    insufficientItems,
+    statusCode: stockResp.statusCode
+  };
+}
+
 export interface ExactWebhookOrderItem {
+  billBookProductId: string | number | null;
   productId: string;
   sku: string;
   name: string;
@@ -753,7 +1300,12 @@ export interface ExactWebhookOrderPayload {
 export function buildExactWebhookOrderPayload(order: Order): ExactWebhookOrderPayload {
   const allProducts = db.getProducts();
   const items: ExactWebhookOrderItem[] = (order.items || []).map(item => {
-    const catalogProd = allProducts.find(p => p.id === item.productId);
+    const cachedCatalogProd = catalogCache?.products?.find(p =>
+      p.id === item.productId ||
+      (item.billBookProductId !== undefined && String(p.billBookProductId) === String(item.billBookProductId)) ||
+      (item.sku && p.sku && p.sku.toLowerCase() === item.sku.toLowerCase())
+    );
+    const catalogProd = cachedCatalogProd || allProducts.find(p => p.id === item.productId);
     const ppc = Math.max(1, Number(catalogProd?.piecesPerCase || 1));
     const cases = Math.max(0, Number(item.cases) || 0);
     const loosePcs = Math.max(0, Number(item.loosePcs) || 0);
@@ -771,7 +1323,7 @@ export function buildExactWebhookOrderPayload(order: Order): ExactWebhookOrderPa
     const rate = Number(item.unitPrice ?? (item as any).unitPricePiece ?? (item as any).rate ?? catalogProd?.wholesalePricePiece) ||
       (quantity > 0 ? +(grossAmount / quantity).toFixed(2) : 0);
 
-    const rawDiscountPct = Number((item as any).discountPercent);
+    const rawDiscountPct = Number((item as any).discountPercent ?? item.discountPercentage);
     const discountAmount = Number(item.discountAmount) || 0;
     const baseAmount = grossAmount > 0 ? grossAmount : quantity * rate;
     const discountPercent = Number.isFinite(rawDiscountPct) && rawDiscountPct > 0
@@ -780,12 +1332,22 @@ export function buildExactWebhookOrderPayload(order: Order): ExactWebhookOrderPa
         ? Math.min(100, +((discountAmount / baseAmount) * 100).toFixed(2))
         : 0;
 
+    const billBookProductId = resolveBillBookProductId(
+      {
+        billBookProductId: item.billBookProductId ?? catalogProd?.billBookProductId,
+        productId: item.productId,
+        sku: item.sku || catalogProd?.sku
+      },
+      allProducts
+    );
+
     return {
+      billBookProductId,
       productId: String(item.productId || ''),
       sku: String(item.sku || catalogProd?.sku || ''),
       name: String(item.productName || (item as any).name || catalogProd?.name || 'Product'),
       quantity,
-      unit: normalizeUnitCode((item as any).unit || catalogProd?.unit),
+      unit: normalizeUnitCode(item.unit || catalogProd?.unit),
       rate: +rate.toFixed(2),
       discountPercent,
       gstRate: Number(item.gstRate ?? catalogProd?.gstRate) || 0
@@ -808,7 +1370,7 @@ export function buildTestWebhookOrderPayload(externalOrderId?: string): ExactWeb
   const sampleId = externalOrderId && externalOrderId.trim()
     ? externalOrderId.trim()
     : `TEST-ORDER-${Date.now()}`;
-  const firstProduct = db.getProducts()[0];
+  const firstProduct = catalogCache?.products?.[0] || db.getProducts()[0];
   return {
     externalOrderId: sampleId,
     orderDate: formatOrderDateYYYYMMDD(),
@@ -819,6 +1381,7 @@ export function buildTestWebhookOrderPayload(externalOrderId?: string): ExactWeb
     notes: 'Test order webhook triggered by Apna Store Admin',
     items: [
       {
+        billBookProductId: firstProduct?.billBookProductId ?? null,
         productId: String(firstProduct?.id || 'TEST-PROD-001'),
         sku: String(firstProduct?.sku || 'TEST-SKU-001'),
         name: String(firstProduct?.name || 'Test FMCG Product'),

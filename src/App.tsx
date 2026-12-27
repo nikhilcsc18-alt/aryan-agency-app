@@ -429,7 +429,9 @@ function MainApp() {
         igstAmount: 0,
         totalAmount: netLine,
         schemeApplied: schemeTitle || undefined,
-        freePcsAwarded: freePcs || undefined
+        freePcsAwarded: freePcs || undefined,
+        billBookProductId: p.billBookProductId,
+        unit: p.unit || 'PCS'
       };
     });
 
@@ -551,6 +553,23 @@ function MainApp() {
     };
 
     try {
+      const liveStock = await api.checkLiveStock(
+        orderItems.map(it => ({
+          productId: it.productId,
+          billBookProductId: it.billBookProductId,
+          sku: it.sku,
+          name: it.productName,
+          quantity: it.totalPieces
+        }))
+      );
+      if (!liveStock.ok && liveStock.source === 'apna_billbook' && liveStock.insufficientItems.length > 0) {
+        const summary = liveStock.insufficientItems
+          .map(i => `${i.name} (Available: ${i.availableStock ?? 0}, Requested: ${i.requestedQty})`)
+          .join(', ');
+        showToast(`स्टॉक कम है: ${summary}`, 'error');
+        throw new Error(`Insufficient live stock: ${summary}`);
+      }
+
       const created = await api.createOrder(orderPayload);
       showToast(`Order ${created.orderNumber} successfully booked (${mode.toUpperCase()})!`, 'success');
       setCartItems([]);
@@ -643,12 +662,31 @@ function MainApp() {
 
   const handleCreateOrder = async (orderData: any) => {
     try {
+      const rawItems = Array.isArray(orderData?.items) ? orderData.items : [];
+      if (rawItems.length > 0) {
+        const liveStock = await api.checkLiveStock(
+          rawItems.map((it: any) => ({
+            productId: it.productId,
+            billBookProductId: it.billBookProductId,
+            sku: it.sku,
+            name: it.productName || it.name,
+            quantity: Number(it.totalPieces ?? it.quantity) || 0
+          }))
+        );
+        if (!liveStock.ok && liveStock.source === 'apna_billbook' && liveStock.insufficientItems.length > 0) {
+          const summary = liveStock.insufficientItems
+            .map(i => `${i.name} (Available: ${i.availableStock ?? 0}, Requested: ${i.requestedQty})`)
+            .join(', ');
+          showToast(`स्टॉक कम है: ${summary}`, 'error');
+          return;
+        }
+      }
       const created = await api.createOrder(orderData);
       showToast(`Order ${created.orderNumber} booked successfully!`, 'success');
       await loadData();
       setActiveInvoiceOrder(created);
-    } catch (err) {
-      showToast('Failed to punch order', 'error');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to punch order', 'error');
     }
   };
 

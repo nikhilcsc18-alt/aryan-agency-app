@@ -132,6 +132,11 @@ export interface Product {
   unit?: string;
   manufacturer?: string;
   subCategory?: string;
+  billBookProductId?: string | number;
+  availableStock?: number;
+  inStock?: boolean;
+  stockSharingEnabled?: boolean;
+  catalogSource?: 'apna_billbook' | 'supabase' | 'local-cache';
 }
 
 export interface Retailer {
@@ -242,6 +247,8 @@ export interface OrderItem {
   packingName?: string;
   packCount?: number;
   marginPercentage?: number;
+  billBookProductId?: string | number;
+  unit?: string;
 }
 
 export type OrderStatus = 
