@@ -182,31 +182,6 @@ export const B2BProductCard: React.FC<B2BProductCardProps> = ({
             />
           </div>
 
-          {/* Quick Admin Actions Overlay */}
-          {isAdmin && (
-            <div className="absolute bottom-1.5 right-1.5 flex items-center space-x-1 opacity-90 group-hover:opacity-100 transition-opacity">
-              {onEditProduct && (
-                <button
-                  type="button"
-                  onClick={() => onEditProduct(product)}
-                  className="p-1 rounded-md bg-white/90 hover:bg-white text-slate-700 hover:text-blue-600 shadow-2xs cursor-pointer"
-                  title="Edit Product"
-                >
-                  <Edit className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {onDeleteProduct && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteProduct(product.id)}
-                  className="p-1 rounded-md bg-white/90 hover:bg-white text-slate-700 hover:text-rose-600 shadow-2xs cursor-pointer"
-                  title="Delete Product"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          )}
         </div>
       </div>
 

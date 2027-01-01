@@ -1506,9 +1506,9 @@ class Database {
       this.data.orders.push(order);
     }
 
-    // If new order booked/confirmed, adjust inventory and retailer outstanding
+    // Apna Bill Book is the single source of truth for stock:
+    // NEVER deduct local stock when a retailer places an order.
     if (isNew && order.status !== 'cancelled' && order.status !== 'draft') {
-      this.deductInventoryForOrder(order);
       if (order.outstandingAmount > 0) {
         this.updateRetailerOutstanding(order.retailerId, order.outstandingAmount);
       }
@@ -1534,7 +1534,6 @@ class Database {
     }
 
     if (previousStatus === 'draft' && status === 'booked') {
-      this.deductInventoryForOrder(order);
       this.updateRetailerOutstanding(order.retailerId, order.outstandingAmount);
     }
 

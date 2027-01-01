@@ -9,12 +9,15 @@ import { db, isSyntheticDemoProduct, normalizeIndianPhoneDigits } from './server
 import {
   checkBillBookLiveStock,
   createApnaBillBookRouter,
+  createApnaBillBookV1Router,
   dispatchApnaBillBookWebhook,
   dispatchTestOrderWebhook,
   fetchBillBookCatalog,
+  fetchBillBookOrderStatus,
   fetchBillBookStockRaw,
   fetchOrderByIdAuthoritative,
   getOrderSyncQueueSnapshot,
+  getSyncedBillBookCatalog,
   startApnaBillBookSyncWorker
 } from './server/apnaBillBookIntegration';
 import { parseNaturalLanguageOrder, generateFMCGInsights, lookupProductByBarcode } from './server/gemini';
@@ -55,7 +58,10 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(express.json({
   limit: '50mb',
   verify: (req: any, _res, buf) => {
-    if (req.originalUrl && req.originalUrl.startsWith('/api/integrations/')) {
+    if (
+      req.originalUrl &&
+      (req.originalUrl.startsWith('/api/integrations/') || req.originalUrl.startsWith('/api/v1/'))
+    ) {
       req.rawBody = buf.toString('utf8');
     }
   }
@@ -65,7 +71,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Enable CORS for mobile devices, Capacitor Android apps, and external browser origins
 // External server-to-server integration routes manage their own strict CORS allowlist.
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/integrations/')) {
+  if (req.path.startsWith('/api/integrations/') || req.path.startsWith('/api/v1/')) {
     return next();
   }
   const origin = req.headers.origin;
@@ -588,14 +594,14 @@ async function authenticateRequest(req: any, res: any, next: any) {
 }
 
 // Dedicated fail-closed external adapter for Apna Bill Book (isolated from app auth fallback)
-app.use(
-  '/api/integrations/apna-bill-book',
-  createApnaBillBookRouter({
-    supabaseServer,
-    supabaseAdminServer,
-    fetchProductsFromSupabase: (client) => fetchProductsFromSupabase(client)
-  })
-);
+const apnaBillBookRouterOptions = {
+  supabaseServer,
+  supabaseAdminServer,
+  fetchProductsFromSupabase: (client: any) => fetchProductsFromSupabase(client)
+};
+app.use('/api/integrations/apna-bill-book', createApnaBillBookRouter(apnaBillBookRouterOptions));
+// Contract v1 sync receivers & health endpoint (HMAC verified, isolated from app auth fallback)
+app.use('/api/v1', createApnaBillBookV1Router(apnaBillBookRouterOptions));
 
 // Global authentication resolution
 app.use(authenticateRequest);
@@ -4065,9 +4071,13 @@ app.get('/api/reports', requireRoles(['admin', 'accounts', 'salesman']), (req, r
 });
 
 // Products — Apna Bill Book Production (businessId=1) is the single source of truth whenever configured;
-// falls back gracefully to Supabase / local db.json cache only when unreachable or unconfigured.
+// falls back gracefully to pushed snapshot / Supabase / local db.json cache only when unreachable or unconfigured.
 app.get('/api/products', async (req, res) => {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const includeInactive = req.query.includeInactive === '1' || req.query.includeInactive === 'true';
+  const filterVisibility = (list: Product[]) =>
+    includeInactive ? list : list.filter(p => p.isActive !== false);
+
   try {
     const bbCatalog = await fetchBillBookCatalog({ forceRefresh });
     if (bbCatalog.ok && Array.isArray(bbCatalog.products) && bbCatalog.products.length > 0) {
@@ -4076,7 +4086,7 @@ app.get('/api/products', async (req, res) => {
       if (bbCatalog.cached) {
         res.setHeader('X-Catalog-Cache', 'hit');
       }
-      return res.json(bbCatalog.products);
+      return res.json(filterVisibility(bbCatalog.products));
     }
     if (!bbCatalog.ok && bbCatalog.error && !bbCatalog.error.includes('not configured')) {
       console.log('[GET /api/products] Apna Bill Book fallback:', bbCatalog.error);
@@ -4085,12 +4095,18 @@ app.get('/api/products', async (req, res) => {
     console.log('[GET /api/products] Apna Bill Book catalog error:', err?.message || err);
   }
 
+  const pushedSnapshot = getSyncedBillBookCatalog();
+  if (pushedSnapshot.products.length > 0) {
+    res.setHeader('X-Products-Source', 'apna-billbook-push');
+    return res.json(filterVisibility(pushedSnapshot.products));
+  }
+
   if (supabaseServer) {
     try {
       const supaProducts = await fetchProductsFromSupabase(supabaseAdminServer || supabaseServer);
       if (supaProducts !== null) {
         res.setHeader('X-Products-Source', 'supabase');
-        return res.json(supaProducts);
+        return res.json(filterVisibility(supaProducts));
       }
     } catch (err: any) {
       if (!isSupabaseNetworkError(err)) {
@@ -4104,7 +4120,7 @@ app.get('/api/products', async (req, res) => {
     ...p,
     sku: p.sku || (p as any).product_sku || (p as any).productSku || ''
   }));
-  res.json(products);
+  res.json(filterVisibility(products));
 });
 
 // Server-side Apna Bill Book Production proxies (APNA_BILLBOOK_API_KEY never leaves the server)
@@ -4191,6 +4207,15 @@ app.post('/api/billbook/orders/:id/sync', requireRoles(['admin']), async (req: a
     ok: Boolean(result.sent),
     ...result
   });
+});
+
+app.get('/api/billbook/orders/:id/status', requireRoles(['admin', 'salesman', 'accounts', 'retailer', 'delivery']), async (req: any, res) => {
+  const orderId = String(req.params.id || '').trim();
+  if (!orderId || !/^[a-zA-Z0-9_-]{3,120}$/.test(orderId)) {
+    return res.status(400).json({ ok: false, error: 'Valid order ID required.' });
+  }
+  const result = await fetchBillBookOrderStatus(orderId);
+  return res.status(result.ok ? 200 : result.statusCode || 502).json(result);
 });
 
 // Product Recovery Scanner: scans local orders, inventory logs, backup files, and Supabase history
@@ -4321,7 +4346,28 @@ app.get('/api/products/lookup/:barcode', async (req, res) => {
   }
 });
 
-app.post('/api/products', requireRoles(['admin']), async (req, res) => {
+const READ_ONLY_INVENTORY_ERROR = {
+  ok: false,
+  code: 'READ_ONLY_INVENTORY',
+  error: 'Inventory is read-only in Apna Store. Add, edit, delete, price, photo, and stock changes must be made in Apna Bill Book.'
+};
+
+app.post('/api/products', requireRoles(['admin']), async (_req, res) => {
+  return res.status(409).json(READ_ONLY_INVENTORY_ERROR);
+});
+
+app.put('/api/products/:id', requireRoles(['admin']), async (_req, res) => {
+  return res.status(409).json(READ_ONLY_INVENTORY_ERROR);
+});
+
+app.delete('/api/products/:id', requireRoles(['admin']), async (_req, res) => {
+  return res.status(409).json(READ_ONLY_INVENTORY_ERROR);
+});
+
+// Legacy product handlers disabled (single source of truth is Apna Bill Book)
+/* DISABLED_LOCAL_PRODUCT_MUTATIONS */
+if (false) {
+app.post('/api/products__disabled', requireRoles(['admin']), async (req, res) => {
   const newProduct = { ...req.body };
   if (!newProduct.id) {
     newProduct.id = `prd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -4457,6 +4503,7 @@ app.delete('/api/products/:id', requireRoles(['admin']), async (req, res) => {
   const deleted = db.deleteProduct(id);
   res.json({ success: true, localDeleted: deleted });
 });
+}
 
 // Retailers
 app.get('/api/retailers', (req, res) => {
@@ -6054,7 +6101,17 @@ app.get('/api/inventory', requireRoles(['admin', 'salesman', 'delivery', 'accoun
   res.json({ logs, products });
 });
 
-app.post('/api/inventory/inward', requireRoles(['admin']), (req, res) => {
+app.post('/api/inventory/inward', requireRoles(['admin']), (_req, res) => {
+  return res.status(409).json(READ_ONLY_INVENTORY_ERROR);
+});
+
+app.post('/api/inventory/outward', requireRoles(['admin']), (_req, res) => {
+  return res.status(409).json(READ_ONLY_INVENTORY_ERROR);
+});
+
+// Legacy manual inventory adjustments disabled (single source of truth is Apna Bill Book)
+if (false) {
+app.post('/api/inventory/inward__disabled', requireRoles(['admin']), (req, res) => {
   const { productId, batchNumber, mfgDate, expiryDate, cases, loosePcs, supplierInvoice, reason } = req.body;
   const product = db.getProductById(productId);
   if (!product) {
@@ -6131,6 +6188,7 @@ app.post('/api/inventory/outward', requireRoles(['admin']), (req, res) => {
 
   res.json({ success: true, movement, product: db.getProductById(productId) });
 });
+}
 
 // Analytics Dashboard
 app.get('/api/analytics', (req, res) => {

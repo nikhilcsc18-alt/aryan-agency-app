@@ -168,35 +168,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <p className="text-xs text-slate-500">Live depot stock, batch manufacturing & expiry tracking, factory inward receipts</p>
         </div>
 
-        {isAdmin && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onRefreshInventory && (
-              <button
-                type="button"
-                onClick={handleSyncLiveInventory}
-                disabled={isSyncingLive}
-                className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
-                <span>{isSyncingLive ? 'Syncing...' : 'Sync Bill Book Stock'}</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-slate-100 text-slate-700 border border-slate-200 flex items-center gap-1.5">
+            <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Read-Only · Managed in Apna Bill Book</span>
+          </span>
+          {onRefreshInventory && (
             <button
-              onClick={() => handleOpenOutward()}
-              className="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors flex items-center justify-center space-x-1 cursor-pointer"
+              type="button"
+              onClick={handleSyncLiveInventory}
+              disabled={isSyncingLive}
+              className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
             >
-              <Minus className="w-3.5 h-3.5" />
-              <span>- Stock Out / Adjust</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
+              <span>{isSyncingLive ? 'Syncing...' : 'Sync Bill Book Stock'}</span>
             </button>
-            <button
-              onClick={() => handleOpenInward()}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-xs transition-colors flex items-center justify-center space-x-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Receive Stock Inward</span>
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Apna Bill Book Live Inventory Link Banner */}
@@ -326,7 +314,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <th className="px-4 py-3 text-center">Reorder Buffer</th>
                   <th className="px-4 py-3 text-right">Valuation</th>
                   <th className="px-4 py-3 text-center">Status</th>
-                  <th className="px-4 py-3 text-right">Quick Action</th>
+                  <th className="px-4 py-3 text-right">Source</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -367,7 +355,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {hasExactBillBookQty ? (
                             <>
                               {product.availableStock} {product.unit || 'PCS'}
-                              <span className="text-emerald-600 text-[10px] block font-sans font-semibold">Live Bill Book</span>
+                              {product.physicalStock !== undefined && product.reservedStock !== undefined ? (
+                                <span className="text-slate-500 text-[10px] block font-sans font-normal">
+                                  Phy {product.physicalStock} − Res {product.reservedStock}
+                                </span>
+                              ) : (
+                                <span className="text-emerald-600 text-[10px] block font-sans font-semibold">Live Bill Book</span>
+                              )}
                             </>
                           ) : qtyHidden ? (
                             <>
@@ -392,7 +386,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {qtyHidden ? <span className="text-slate-400 font-normal">—</span> : formatINR(val)}
                         </td>
                         <td className="px-4 py-3 text-center">
-                          {isOut ? (
+                          {product.isActive === false ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-200 text-slate-700 border border-slate-300">
+                              Inactive
+                            </span>
+                          ) : isOut ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
                               Out of Stock
                             </span>
@@ -407,12 +405,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => handleOpenInward(product.id)}
-                            className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-[#1e293b] hover:text-white text-slate-700 transition-colors cursor-pointer"
-                          >
-                            + Inward
-                          </button>
+                          <span className="inline-flex items-center px-2 py-1 text-[10px] font-semibold rounded-md bg-slate-100 text-slate-600">
+                            {isBillBookLinked ? 'Bill Book' : 'Read-Only'}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -478,11 +473,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               : `${product.currentStockCases} Cases`}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {hasExactBillBookQty
-                            ? 'Live Apna Bill Book'
-                            : qtyHidden
-                              ? 'Enable Stock Sharing for qty'
-                              : `Reorder at ${product.reorderLevelCases} cs`}
+                          {product.isActive === false
+                            ? 'Inactive / Hidden in Store'
+                            : hasExactBillBookQty
+                              ? (product.physicalStock !== undefined && product.reservedStock !== undefined
+                                  ? `Phy ${product.physicalStock} − Res ${product.reservedStock}`
+                                  : 'Live Apna Bill Book')
+                              : qtyHidden
+                                ? 'Enable Stock Sharing for qty'
+                                : `Reorder at ${product.reorderLevelCases} cs`}
                         </div>
                       </div>
                       <div className="text-right">
@@ -497,13 +496,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     </div>
 
                     <div className="flex justify-end pt-1">
-                      <button
-                        onClick={() => handleOpenInward(product.id)}
-                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 text-[#2563eb] hover:bg-blue-100 flex items-center space-x-1"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Log Inward Stock</span>
-                      </button>
+                      <span className="px-2.5 py-1 text-[10px] font-semibold rounded-md bg-slate-100 text-slate-600">
+                        {isBillBookLinked ? 'Managed in Apna Bill Book' : 'Read-Only Inventory'}
+                      </span>
                     </div>
                   </div>
                 );

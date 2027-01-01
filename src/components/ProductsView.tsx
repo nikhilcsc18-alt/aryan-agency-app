@@ -190,11 +190,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setDeletingProductId(null);
   };
 
+  // Hide inactive items (isActive === false) from retailer/non-admin views
+  const visibleCatalogProducts = isAdmin
+    ? products
+    : products.filter(p => p.isActive !== false);
+
   // Extract unique brands
-  const brands = Array.from(new Set(products.map(p => p.brand))).sort();
+  const brands = Array.from(new Set(visibleCatalogProducts.map(p => p.brand))).sort();
 
   // Filter products
-  const filteredProducts = products.filter(p => {
+  const filteredProducts = visibleCatalogProducts.filter(p => {
     const q = searchQuery.toLowerCase().trim();
     const skuCode = (p.sku || (p as any).product_sku || (p as any).productSku || '').toLowerCase();
     const barcodeCode = (p.barcode || (p as any).barcode_number || (p.sku && PRODUCT_BARCODE_MAP[p.sku]) || '').toLowerCase();
@@ -479,34 +484,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
           {isAdmin && (
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsRecoveryModalOpen(true)}
-                className="px-3 py-2 text-xs font-bold rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 shadow-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 active:scale-95"
-                title="Recover missing products from Supabase cloud, order history or JSON backup"
-              >
-                <RefreshCw className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>Recover / Sync</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsBulkAddOpen(true)}
-                className="px-3.5 py-2 text-xs font-black rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 active:scale-95"
-                title="Add multiple products at once with Aryan Agency packings"
-              >
-                <Boxes className="w-4 h-4 stroke-[2.5]" />
-                <span>+ Bulk Add Products</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenAdd}
-                className="px-3.5 py-2 text-xs font-bold rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 active:scale-95"
-              >
-                <Plus className="w-4 h-4 stroke-[2.5]" />
-                <span>+ Add Single SKU</span>
-              </button>
+              <span className="px-2.5 py-2 text-[11px] font-bold rounded-xl bg-slate-100 text-slate-700 border border-slate-200 flex items-center space-x-1.5 shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Read-Only · Managed in Apna Bill Book</span>
+              </span>
+              {onRefreshProducts && (
+                <button
+                  type="button"
+                  onClick={() => { void onRefreshProducts(); }}
+                  className="px-3 py-2 text-xs font-bold rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 active:scale-95"
+                  title="Sync latest catalog and stock from Apna Bill Book"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Sync Catalog</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -843,28 +835,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           <Eye className="w-4 h-4" />
                         </button>
 
-                        {isAdmin && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEdit(product)}
-                              className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                              title="Edit Product"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                            {onDeleteProduct && (
-                              <button
-                                type="button"
-                                onClick={() => setDeletingProductId(product.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                                title="Delete Product"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </>
-                        )}
+                        {/* Read-only inventory: edit/delete managed in Apna Bill Book */}
 
                         {onAddToCart && (
                           <button
@@ -2009,33 +1980,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             {/* Modal Actions */}
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
               <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const pId = viewBatchesProduct.id;
-                    setViewBatchesProduct(null);
-                    onInwardStock(pId);
-                  }}
-                  className="text-xs font-semibold text-[#2563eb] hover:underline"
-                >
-                  + Inward New Batch
-                </button>
-                {isAdmin && (
-                  <>
-                    <span className="text-slate-300">•</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const p = viewBatchesProduct;
-                        setViewBatchesProduct(null);
-                        handleOpenEdit(p);
-                      }}
-                      className="text-xs font-semibold text-slate-700 hover:text-blue-700 hover:underline"
-                    >
-                      Edit SKU
-                    </button>
-                  </>
-                )}
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Read-Only · Managed in Apna Bill Book
+                </span>
               </div>
               <button
                 type="button"

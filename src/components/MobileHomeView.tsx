@@ -232,10 +232,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
     }
   ];
 
-  // Dynamically extract authentic brands from database products
+  // Dynamically extract authentic brands from active database products
+  const activeProducts = useMemo(() => products.filter(p => p.isActive !== false), [products]);
   const availableBrands = useMemo(() => {
     const brandMap = new Map<string, { brand: string; count: number; sampleProduct?: Product }>();
-    products.forEach(p => {
+    activeProducts.forEach(p => {
       const b = (p.brand || '').trim();
       if (!b) return;
       if (!brandMap.has(b)) {
@@ -253,11 +254,11 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
       }
     });
     return Array.from(brandMap.values()).sort((a, b) => b.count - a.count);
-  }, [products]);
+  }, [activeProducts]);
 
   // Helper to find real category image from products or fallback
   const getCategoryPhoto = (cat: CategoryItem) => {
-    const matchingProduct = products.find(p => 
+    const matchingProduct = activeProducts.find(p => 
       cat.categoryMatch.some(m => (p.category || '').toLowerCase().includes(m.toLowerCase())) && p.imageUrl
     );
     return matchingProduct?.imageUrl || cat.imageUrl;
@@ -265,7 +266,7 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
 
   // Helper to count available products in category
   const getCategoryCount = (cat: CategoryItem) => {
-    return products.filter(p => 
+    return activeProducts.filter(p => 
       cat.categoryMatch.some(m => (p.category || '').toLowerCase().includes(m.toLowerCase()))
     ).length;
   };

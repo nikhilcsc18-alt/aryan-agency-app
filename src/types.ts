@@ -133,7 +133,20 @@ export interface Product {
   manufacturer?: string;
   subCategory?: string;
   billBookProductId?: string | number;
+  externalId?: string;
+  secondaryUnit?: string;
+  unitConversion?: number;
   availableStock?: number;
+  physicalStock?: number;
+  reservedStock?: number;
+  minStock?: number;
+  lowStock?: boolean;
+  availability?: string;
+  isActive?: boolean;
+  signedImageUrl?: string;
+  hasImage?: boolean;
+  versionMs?: number;
+  updatedAt?: string;
   inStock?: boolean;
   stockSharingEnabled?: boolean;
   catalogSource?: 'apna_billbook' | 'supabase' | 'local-cache';
@@ -314,6 +327,11 @@ export interface Order {
   deliveryRunSheetNumber?: string;
   dueDate?: string;
   billingSource?: 'billing_console' | 'order_booking' | 'storefront';
+  billBookStage?: 'APPROVED' | 'REJECTED' | 'INVOICED' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | string;
+  billBookOrderNumber?: string;
+  rejectionReason?: string;
+  billBookSyncVersion?: number | string;
+  billBookUpdatedAt?: string;
 }
 
 export interface DeliveryRunSheet {

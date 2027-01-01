@@ -19,6 +19,7 @@ export function getStockLoosePcs(product: Partial<Product> | null | undefined): 
 
 export function getTotalStockPieces(product: Partial<Product> | null | undefined): number {
   if (!product) return 0;
+  if (product.isActive === false) return 0;
   if (product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock))) {
     return Math.max(0, Number(product.availableStock));
   }
@@ -30,6 +31,8 @@ export function getTotalStockPieces(product: Partial<Product> | null | undefined
 
 export function isProductOutOfStock(product: Partial<Product> | null | undefined): boolean {
   if (!product) return true;
+  if (product.isActive === false) return true;
+  if (product.availability === 'out_of_stock' || product.availability === 'unavailable') return true;
   if (product.availableStock !== undefined && product.availableStock !== null && Number.isFinite(Number(product.availableStock))) {
     return Math.max(0, Number(product.availableStock)) <= 0;
   }
@@ -41,7 +44,11 @@ export function isProductOutOfStock(product: Partial<Product> | null | undefined
 
 export function isProductLowStock(product: Partial<Product> | null | undefined): boolean {
   if (!product || isProductOutOfStock(product)) return false;
+  if (typeof product.lowStock === 'boolean') return product.lowStock;
   if (product.availableStock === undefined && product.inStock === true) return false;
+  if (product.minStock !== undefined && product.availableStock !== undefined) {
+    return Number(product.availableStock) <= Number(product.minStock);
+  }
   const cases = getStockCases(product);
   const reorder = Math.max(0, Number(product.reorderLevelCases) || 0);
   return cases <= reorder;

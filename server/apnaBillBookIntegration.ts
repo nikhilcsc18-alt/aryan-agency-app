@@ -82,12 +82,25 @@ export interface OrderSyncQueueRecord {
   updatedAt: string;
 }
 
+interface ProcessedSyncEventRecord {
+  eventId: string;
+  event: string;
+  syncVersion?: number | string | null;
+  processedAt: string;
+}
+
 interface IntegrationStoreData {
   retailerMappings: RetailerMappingRecord[];
   productMappings: ProductMappingRecord[];
   processedCallbacks: ProcessedCallbackRecord[];
   webhookLogs: WebhookLogRecord[];
   syncQueue: OrderSyncQueueRecord[];
+  processedSyncEvents: ProcessedSyncEventRecord[];
+  lastCatalogSyncVersion: number | string | null;
+  lastCatalogSyncedAt: string | null;
+  syncedCategories: string[];
+  syncedProducts: Product[];
+  orderSyncVersions: Record<string, number | string>;
 }
 
 export interface ApnaBillBookRouterOptions {
@@ -200,7 +213,15 @@ function loadStore(): IntegrationStoreData {
         productMappings: Array.isArray(parsed.productMappings) ? parsed.productMappings : [],
         processedCallbacks: Array.isArray(parsed.processedCallbacks) ? parsed.processedCallbacks : [],
         webhookLogs: Array.isArray(parsed.webhookLogs) ? parsed.webhookLogs : [],
-        syncQueue: Array.isArray(parsed.syncQueue) ? parsed.syncQueue : []
+        syncQueue: Array.isArray(parsed.syncQueue) ? parsed.syncQueue : [],
+        processedSyncEvents: Array.isArray(parsed.processedSyncEvents) ? parsed.processedSyncEvents : [],
+        lastCatalogSyncVersion: parsed.lastCatalogSyncVersion ?? null,
+        lastCatalogSyncedAt: typeof parsed.lastCatalogSyncedAt === 'string' ? parsed.lastCatalogSyncedAt : null,
+        syncedCategories: Array.isArray(parsed.syncedCategories) ? parsed.syncedCategories : [],
+        syncedProducts: Array.isArray(parsed.syncedProducts) ? parsed.syncedProducts : [],
+        orderSyncVersions: parsed.orderSyncVersions && typeof parsed.orderSyncVersions === 'object' && !Array.isArray(parsed.orderSyncVersions)
+          ? parsed.orderSyncVersions
+          : {}
       };
     }
   } catch (err) {
@@ -211,7 +232,13 @@ function loadStore(): IntegrationStoreData {
     productMappings: [],
     processedCallbacks: [],
     webhookLogs: [],
-    syncQueue: []
+    syncQueue: [],
+    processedSyncEvents: [],
+    lastCatalogSyncVersion: null,
+    lastCatalogSyncedAt: null,
+    syncedCategories: [],
+    syncedProducts: [],
+    orderSyncVersions: {}
   };
 }
 
@@ -376,6 +403,214 @@ function verifyInboundWebhookSignature(req: RawBodyRequest):
   }
 
   return { ok: true };
+}
+
+function isSafeImageUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return false;
+  if (/^data:image\/(webp|jpeg|jpg|png|gif|avif);base64,/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (net.isIP(host) && isPrivateOrReservedIp(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function verifySignatureDigest(providedSigRaw: string, expectedHex: string): boolean {
+  const cleaned = providedSigRaw.trim().toLowerCase();
+  const normalizedHex = expectedHex.toLowerCase();
+  const expectedWithPrefix = `sha256=${normalizedHex}`;
+  return (
+    timingSafeStringEqual(cleaned, expectedWithPrefix) ||
+    timingSafeStringEqual(cleaned, normalizedHex)
+  );
+}
+
+/**
+ * Verifies inbound Apna Bill Book sync webhook requests:
+ * - Supports X-Apna-Store-Signature: HMAC-SHA256 hex of raw JSON body (with or without sha256= prefix)
+ * - OR X-Apna-Signature: HMAC-SHA256 hex of `${X-Apna-Timestamp}.${rawBody}` (with or without sha256= prefix)
+ * - Optional Authorization: Bearer <APNA_BILLBOOK_API_KEY> (validated strictly whenever provided)
+ * - Optional X-Business-Id check against configured APNA_BUSINESS_ID
+ */
+function verifyInboundSyncSignature(req: RawBodyRequest):
+  | { ok: true; scheme: 'raw_body' | 'timestamped' }
+  | { ok: false; status: number; code: string; error: string } {
+  const secret = getConfiguredWebhookSecret();
+  if (!secret) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+      error: 'APNA_BILLBOOK_WEBHOOK_SECRET is not configured on the server.'
+    };
+  }
+
+  // Optional Bearer token check: if supplied, it must match APNA_BILLBOOK_API_KEY
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader) {
+    const expectedKey = getConfiguredApiKey();
+    if (!expectedKey) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'API_KEY_NOT_CONFIGURED',
+        error: 'APNA_BILLBOOK_API_KEY is not configured on the server.'
+      };
+    }
+    const providedKey = /^Bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+    if (!providedKey || !timingSafeStringEqual(providedKey, expectedKey)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_BEARER_TOKEN',
+        error: 'Authorization Bearer token is invalid.'
+      };
+    }
+  }
+
+  const incomingBusinessId = String(req.headers['x-business-id'] || '').trim();
+  const expectedBusinessId = getConfiguredBusinessId();
+  if (incomingBusinessId && incomingBusinessId !== expectedBusinessId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_ID_MISMATCH',
+      error: `X-Business-Id "${incomingBusinessId}" does not match configured Business ID.`
+    };
+  }
+
+  const rawBody = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
+  const storeSig = String(req.headers['x-apna-store-signature'] || '').trim();
+  const tsSig = String(req.headers['x-apna-signature'] || '').trim();
+  const tsHeader = String(req.headers['x-apna-timestamp'] || '').trim();
+
+  if (storeSig) {
+    const expectedHex = crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+    if (verifySignatureDigest(storeSig, expectedHex)) {
+      return { ok: true, scheme: 'raw_body' };
+    }
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_SIGNATURE',
+      error: 'X-Apna-Store-Signature HMAC-SHA256 verification failed.'
+    };
+  }
+
+  if (tsSig) {
+    if (!tsHeader) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'MISSING_TIMESTAMP_HEADER',
+        error: 'X-Apna-Timestamp header is required when using X-Apna-Signature.'
+      };
+    }
+    // Replay guard when numeric epoch timestamp is supplied (supports seconds or ms)
+    const numericTs = Number(tsHeader);
+    if (Number.isFinite(numericTs) && numericTs > 0) {
+      const tsMs = numericTs > 1e12 ? numericTs : numericTs * 1000;
+      if (Math.abs(Date.now() - tsMs) > 15 * 60 * 1000) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'TIMESTAMP_OUT_OF_WINDOW',
+          error: 'X-Apna-Timestamp is outside the allowed 15-minute window.'
+        };
+      }
+    }
+    const expectedHex = crypto
+      .createHmac('sha256', secret)
+      .update(`${tsHeader}.${rawBody}`, 'utf8')
+      .digest('hex');
+    if (verifySignatureDigest(tsSig, expectedHex)) {
+      return { ok: true, scheme: 'timestamped' };
+    }
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_SIGNATURE',
+      error: 'X-Apna-Signature HMAC-SHA256 verification failed.'
+    };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    code: 'MISSING_SIGNATURE_HEADER',
+    error: 'Missing X-Apna-Store-Signature or X-Apna-Signature header.'
+  };
+}
+
+/**
+ * Returns:
+ *  -1 if incoming < stored (stale)
+ *   0 if equal
+ *   1 if incoming > stored (newer)
+ */
+function compareSyncVersions(
+  incoming: number | string | null | undefined,
+  stored: number | string | null | undefined
+): -1 | 0 | 1 {
+  if (incoming === undefined || incoming === null || incoming === '') return 1;
+  if (stored === undefined || stored === null || stored === '') return 1;
+
+  const incNum = Number(incoming);
+  const stNum = Number(stored);
+  if (Number.isFinite(incNum) && Number.isFinite(stNum)) {
+    if (incNum < stNum) return -1;
+    if (incNum > stNum) return 1;
+    return 0;
+  }
+
+  const incDate = Date.parse(String(incoming));
+  const stDate = Date.parse(String(stored));
+  if (Number.isFinite(incDate) && Number.isFinite(stDate)) {
+    if (incDate < stDate) return -1;
+    if (incDate > stDate) return 1;
+    return 0;
+  }
+
+  const incStr = String(incoming);
+  const stStr = String(stored);
+  if (incStr < stStr) return -1;
+  if (incStr > stStr) return 1;
+  return 0;
+}
+
+function recordProcessedSyncEvent(eventId: string, event: string, syncVersion?: number | string | null): void {
+  if (!eventId) return;
+  store.processedSyncEvents.unshift({
+    eventId,
+    event,
+    syncVersion: syncVersion ?? null,
+    processedAt: new Date().toISOString()
+  });
+  if (store.processedSyncEvents.length > MAX_PROCESSED_CALLBACKS) {
+    store.processedSyncEvents = store.processedSyncEvents.slice(0, MAX_PROCESSED_CALLBACKS);
+  }
+}
+
+export function getSyncedBillBookCatalog(): {
+  products: Product[];
+  categories: string[];
+  syncVersion: number | string | null;
+  syncedAt: string | null;
+} {
+  return {
+    products: Array.isArray(store.syncedProducts) ? store.syncedProducts : [],
+    categories: Array.isArray(store.syncedCategories) ? store.syncedCategories : [],
+    syncVersion: store.lastCatalogSyncVersion ?? null,
+    syncedAt: store.lastCatalogSyncedAt ?? null
+  };
 }
 
 function isPrivateOrReservedIp(ip: string): boolean {
@@ -783,36 +1018,57 @@ function normalizeBillBookProduct(
 
   const existing = localProducts.find(p =>
     (p.billBookProductId !== undefined && String(p.billBookProductId) === bbIdStr) ||
+    (p.externalId !== undefined && String(p.externalId) === bbIdStr) ||
     p.id === bbIdStr ||
-    (sku && p.sku && p.sku.toLowerCase() === sku.toLowerCase()) ||
-    (p.name && p.name.trim().toLowerCase() === nameKey)
-  );
+    p.id === `bb_${bbIdStr}`
+  ) || (sku ? localProducts.find(p => p.sku && p.sku.trim().toLowerCase() === sku.toLowerCase()) : undefined)
+    || localProducts.find(p => p.name && p.name.trim().toLowerCase() === nameKey);
+
+  const hasPhysical = raw.physicalStock !== undefined && raw.physicalStock !== null && Number.isFinite(Number(raw.physicalStock));
+  const hasReserved = raw.reservedStock !== undefined && raw.reservedStock !== null && Number.isFinite(Number(raw.reservedStock));
+  const physicalStock = hasPhysical ? Math.max(0, Number(raw.physicalStock)) : existing?.physicalStock;
+  const reservedStock = hasReserved ? Math.max(0, Number(raw.reservedStock)) : existing?.reservedStock;
 
   const rawAvailStock = raw.availableStock ?? raw.available_stock ?? raw.currentStock ?? raw.current_stock ?? raw.stockQty ?? raw.stock_qty ?? raw.stock ?? raw.quantity ?? raw.qty;
   const hasNumericStock = rawAvailStock !== undefined && rawAvailStock !== null && rawAvailStock !== '' && Number.isFinite(Number(rawAvailStock));
-  const availableStock = hasNumericStock ? Math.max(0, Number(rawAvailStock)) : undefined;
-  const explicitInStock = typeof raw.inStock === 'boolean' ? raw.inStock : undefined;
-  const inStock = hasNumericStock
-    ? (availableStock as number) > 0
-    : explicitInStock !== undefined
-      ? explicitInStock
-      : true;
+  const availableStock = hasNumericStock
+    ? Math.max(0, Number(rawAvailStock))
+    : hasPhysical
+      ? Math.max(0, Number(physicalStock) - Number(reservedStock || 0))
+      : undefined;
 
-  const ppc = Math.max(1, Number(raw.piecesPerCase ?? raw.pieces_per_case ?? raw.conversionFactor ?? existing?.piecesPerCase ?? 1) || 1);
+  const isActive = typeof raw.isActive === 'boolean' ? raw.isActive : (existing?.isActive ?? true);
+  const rawAvailability = typeof raw.availability === 'string' ? raw.availability.trim().toLowerCase() : undefined;
+  const explicitInStock = typeof raw.inStock === 'boolean' ? raw.inStock : undefined;
+  const inStock = !isActive
+    ? false
+    : rawAvailability === 'out_of_stock' || rawAvailability === 'unavailable'
+      ? false
+      : availableStock !== undefined
+        ? availableStock > 0
+        : explicitInStock !== undefined
+          ? explicitInStock
+          : true;
+
+  const availability = !isActive
+    ? 'unavailable'
+    : rawAvailability || (inStock ? 'in_stock' : 'out_of_stock');
+
+  const ppc = Math.max(1, Number(raw.unitConversion ?? raw.piecesPerCase ?? raw.pieces_per_case ?? raw.conversionFactor ?? existing?.piecesPerCase ?? 1) || 1);
 
   const explicitCases = raw.currentStockCases ?? raw.stockCases ?? raw.stock_cases;
   const explicitLoose = raw.currentStockLoosePcs ?? raw.stockLoosePcs ?? raw.stock_loose_pcs;
   const currentStockCases = explicitCases !== undefined && Number.isFinite(Number(explicitCases))
     ? Math.max(0, Number(explicitCases))
-    : hasNumericStock
-      ? Math.floor((availableStock as number) / ppc)
+    : availableStock !== undefined
+      ? Math.floor(availableStock / ppc)
       : inStock
-        ? Math.max(1, Number(existing?.currentStockCases) || 50)
+        ? Math.max(1, Number(existing?.currentStockCases) || 0)
         : 0;
   const currentStockLoosePcs = explicitLoose !== undefined && Number.isFinite(Number(explicitLoose))
     ? Math.max(0, Number(explicitLoose))
-    : hasNumericStock
-      ? (availableStock as number) % ppc
+    : availableStock !== undefined
+      ? availableStock % ppc
       : 0;
 
   const wholesalePrice = Number(
@@ -825,31 +1081,62 @@ function normalizeBillBookProduct(
     ? Number(raw.gstRate ?? raw.gst_rate ?? raw.taxRate ?? raw.tax_rate)
     : (existing?.gstRate ?? 0);
 
+  const rawSignedImage = String(raw.signedImageUrl ?? '').trim();
   const rawImage = String(raw.imageUrl ?? raw.image_url ?? raw.image ?? raw.thumbnail ?? '').trim();
-  const imageUrl = rawImage || existing?.imageUrl || '';
+  const imageUrl = raw.hasImage === false
+    ? ''
+    : (rawSignedImage && isSafeImageUrl(rawSignedImage))
+      ? rawSignedImage
+      : (rawImage && isSafeImageUrl(rawImage))
+        ? rawImage
+        : (existing?.imageUrl || '');
+
+  const minStock = raw.minStock !== undefined && raw.minStock !== null && Number.isFinite(Number(raw.minStock))
+    ? Math.max(0, Number(raw.minStock))
+    : existing?.minStock;
+  const lowStock = !isActive
+    ? false
+    : typeof raw.lowStock === 'boolean'
+      ? raw.lowStock
+      : availableStock !== undefined && minStock !== undefined
+        ? availableStock > 0 && availableStock <= minStock
+        : undefined;
 
   return {
     ...(existing ? existing : {}),
     id: existing?.id || `bb_${bbIdStr}`,
     billBookProductId: rawBbId,
+    externalId: bbIdStr,
     sku: sku || existing?.sku || `BB-${bbIdStr}`,
     barcode: String(raw.barcode ?? raw.bar_code ?? existing?.barcode ?? '').trim() || undefined,
     name,
     brand: String(raw.brand ?? raw.brandName ?? existing?.brand ?? '').trim() || 'General',
     category: mapBillBookCategory(raw.category ?? raw.categoryName ?? existing?.category),
-    hsnCode: String(raw.hsnCode ?? raw.hsn_code ?? raw.hsn ?? existing?.hsnCode ?? '').trim(),
+    hsnCode: String(raw.hsnSac ?? raw.hsnCode ?? raw.hsn_code ?? raw.hsn ?? existing?.hsnCode ?? '').trim(),
     gstRate,
     piecesPerCase: ppc,
+    unitConversion: Number.isFinite(Number(raw.unitConversion)) ? Number(raw.unitConversion) : existing?.unitConversion,
+    secondaryUnit: raw.secondaryUnit !== undefined ? (String(raw.secondaryUnit || '').trim() || undefined) : existing?.secondaryUnit,
     mrpPiece: +mrpPiece.toFixed(2),
     wholesalePricePiece: +wholesalePrice.toFixed(2),
     casePrice: +casePrice.toFixed(2),
     currentStockCases,
     currentStockLoosePcs,
     availableStock,
+    physicalStock,
+    reservedStock,
+    minStock,
+    lowStock,
+    availability,
+    isActive,
     inStock,
-    stockSharingEnabled: typeof stockSharingEnabled === 'boolean' ? stockSharingEnabled : hasNumericStock,
-    reorderLevelCases: Number(raw.reorderLevelCases ?? raw.reorderLevel ?? existing?.reorderLevelCases ?? 2) || 2,
+    stockSharingEnabled: typeof stockSharingEnabled === 'boolean' ? stockSharingEnabled : availableStock !== undefined,
+    reorderLevelCases: Number(raw.reorderLevelCases ?? raw.reorderLevel ?? (typeof minStock === 'number' ? Math.floor(minStock / ppc) : undefined) ?? existing?.reorderLevelCases ?? 2) || 0,
     imageUrl,
+    signedImageUrl: rawSignedImage && isSafeImageUrl(rawSignedImage) ? rawSignedImage : undefined,
+    hasImage: typeof raw.hasImage === 'boolean' ? raw.hasImage : Boolean(imageUrl),
+    versionMs: Number.isFinite(Number(raw.versionMs)) ? Number(raw.versionMs) : existing?.versionMs,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : existing?.updatedAt,
     batches: existing?.batches || [],
     description: String(raw.description ?? existing?.description ?? '').trim() || undefined,
     unit: normalizeUnitCode(raw.unit ?? raw.uom ?? existing?.unit ?? 'PCS'),
@@ -960,6 +1247,15 @@ export async function fetchBillBookCatalog(options?: { forceRefresh?: boolean })
       statusCode: resp.status
     };
   } catch (err: any) {
+    // Fall back to last pushed Apna Bill Book snapshot if available
+    if (store.syncedProducts.length > 0) {
+      return {
+        ok: true,
+        businessId,
+        products: store.syncedProducts,
+        cached: true
+      };
+    }
     return {
       ok: false,
       businessId,
@@ -967,6 +1263,85 @@ export async function fetchBillBookCatalog(options?: { forceRefresh?: boolean })
       error: err?.name === 'AbortError'
         ? 'Apna Bill Book catalog request timed out after 10s'
         : (err?.message || 'Failed to fetch Apna Bill Book catalog')
+    };
+  }
+}
+
+export async function fetchBillBookOrderStatus(externalOrderId: string): Promise<{
+  ok: boolean;
+  businessId: string;
+  externalOrderId: string;
+  status?: string;
+  stage?: string;
+  data?: any;
+  statusCode?: number;
+  error?: string;
+}> {
+  const apiKey = getConfiguredApiKey();
+  const businessId = getConfiguredBusinessId();
+  const cleanId = String(externalOrderId || '').trim();
+  if (!apiKey) {
+    return { ok: false, businessId, externalOrderId: cleanId, error: 'APNA_BILLBOOK_API_KEY is not configured.' };
+  }
+  if (!cleanId) {
+    return { ok: false, businessId, externalOrderId: cleanId, error: 'externalOrderId is required.' };
+  }
+
+  const targetUrl = `${getApnaBillBookBaseUrl()}/api/integration/v1/orders/${encodeURIComponent(cleanId)}/status?businessId=${encodeURIComponent(businessId)}`;
+  const validated = await validateOutboundWebhookUrl(targetUrl);
+  if ('error' in validated) {
+    return { ok: false, businessId, externalOrderId: cleanId, error: validated.error };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const resp = await fetch(validated.url.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+        'X-Business-Id': businessId
+      },
+      redirect: 'error',
+      signal: controller.signal
+    });
+    clearTimeout(timeout);
+
+    let json: any = null;
+    try {
+      json = await resp.json();
+    } catch {
+      json = null;
+    }
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        businessId,
+        externalOrderId: cleanId,
+        statusCode: resp.status,
+        error: json?.error || `Apna Bill Book order status API responded with HTTP ${resp.status}`
+      };
+    }
+
+    return {
+      ok: true,
+      businessId,
+      externalOrderId: cleanId,
+      status: json?.status,
+      stage: json?.stage,
+      data: json,
+      statusCode: resp.status
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      businessId,
+      externalOrderId: cleanId,
+      error: err?.name === 'AbortError'
+        ? 'Apna Bill Book order status request timed out after 10s'
+        : (err?.message || 'Failed to fetch order status from Apna Bill Book')
     };
   }
 }
@@ -2548,6 +2923,537 @@ export function createApnaBillBookRouter(options: ApnaBillBookRouterOptions) {
       data: store.webhookLogs
     });
   });
+
+  return router;
+}
+
+const BILLBOOK_STAGE_TO_ORDER_STATUS: Record<string, OrderStatus> = {
+  APPROVED: 'confirmed',
+  REJECTED: 'cancelled',
+  INVOICED: 'packed',
+  OUT_FOR_DELIVERY: 'dispatched',
+  DELIVERED: 'delivered'
+};
+
+function upsertSyncedBillBookProducts(payload: any): {
+  upserted: number;
+  created: number;
+  updated: number;
+  deactivated: number;
+  totalActive: number;
+  syncVersion: number | string | null;
+} {
+  const incomingList: any[] = Array.isArray(payload?.products) ? payload.products : [];
+  const isFullSync = Boolean(payload?.fullSync === true || payload?.event === 'inventory.full_sync');
+  const syncVersion = payload?.syncVersion ?? payload?.versionMs ?? null;
+  const syncedAt = typeof payload?.syncedAt === 'string' && payload.syncedAt.trim()
+    ? payload.syncedAt.trim()
+    : new Date().toISOString();
+
+  // Work off existing DB + previously synced Bill Book products
+  const existingPool = [...db.getProducts()];
+  const existingSyncedById = new Map<string, Product>();
+  for (const sp of store.syncedProducts) {
+    existingSyncedById.set(sp.id, sp);
+    if (!existingPool.some(p => p.id === sp.id)) {
+      existingPool.push(sp);
+    }
+  }
+
+  let created = 0;
+  let updated = 0;
+  let deactivated = 0;
+  const seenSyncedIds = new Set<string>();
+  const nextSyncedMap = new Map<string, Product>(existingSyncedById);
+
+  for (const raw of incomingList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawBbId = raw.billBookProductId ?? raw.bill_book_product_id ?? raw.productId ?? raw.id;
+    if (rawBbId === undefined || rawBbId === null || String(rawBbId).trim() === '') continue;
+    const bbIdStr = String(rawBbId).trim();
+    const skuClean = String(raw.sku ?? '').trim();
+    const skuLower = skuClean.toLowerCase();
+
+    // Priority match: 1) billBookProductId  2) externalId  3) exact sku
+    let existing = existingPool.find(
+      p => p.billBookProductId !== undefined && p.billBookProductId !== null && String(p.billBookProductId).trim() === bbIdStr
+    );
+    if (!existing) {
+      existing = existingPool.find(
+        p => (p.externalId !== undefined && String(p.externalId).trim() === bbIdStr) || p.id === bbIdStr || p.id === `bb_${bbIdStr}`
+      );
+    }
+    if (!existing && skuLower) {
+      existing = existingPool.find(
+        p => p.sku && p.sku.trim().toLowerCase() === skuLower
+      );
+    }
+
+    const isExisting = Boolean(existing);
+    const id = existing?.id || `bb_${bbIdStr}`;
+    const ppcRaw = Number(raw.unitConversion ?? raw.piecesPerCase ?? existing?.piecesPerCase ?? 1);
+    const ppc = Number.isFinite(ppcRaw) && ppcRaw > 0 ? Math.max(1, Math.round(ppcRaw)) : 1;
+
+    const physicalStockRaw = raw.physicalStock;
+    const reservedStockRaw = raw.reservedStock;
+    const hasPhysical = physicalStockRaw !== undefined && physicalStockRaw !== null && Number.isFinite(Number(physicalStockRaw));
+    const hasReserved = reservedStockRaw !== undefined && reservedStockRaw !== null && Number.isFinite(Number(reservedStockRaw));
+    const physicalStock = hasPhysical ? Math.max(0, Number(physicalStockRaw)) : existing?.physicalStock;
+    const reservedStock = hasReserved ? Math.max(0, Number(reservedStockRaw)) : existing?.reservedStock;
+
+    // Available stock strictly reflects Physical - Reserved when available
+    const explicitAvail = raw.availableStock ?? raw.stock;
+    const hasExplicitAvail = explicitAvail !== undefined && explicitAvail !== null && explicitAvail !== '' && Number.isFinite(Number(explicitAvail));
+    const availableStock = hasExplicitAvail
+      ? Math.max(0, Number(explicitAvail))
+      : hasPhysical
+        ? Math.max(0, Number(physicalStock) - Number(reservedStock || 0))
+        : existing?.availableStock;
+
+    const isActive = typeof raw.isActive === 'boolean' ? raw.isActive : (existing?.isActive ?? true);
+    const rawAvailability = typeof raw.availability === 'string' ? raw.availability.trim().toLowerCase() : undefined;
+    const inStock = !isActive
+      ? false
+      : rawAvailability === 'out_of_stock' || rawAvailability === 'unavailable'
+        ? false
+        : typeof availableStock === 'number'
+          ? availableStock > 0
+          : typeof raw.inStock === 'boolean'
+            ? raw.inStock
+            : true;
+
+    const availability = !isActive
+      ? 'unavailable'
+      : rawAvailability || (inStock ? 'in_stock' : 'out_of_stock');
+
+    const minStock = raw.minStock !== undefined && raw.minStock !== null && Number.isFinite(Number(raw.minStock))
+      ? Math.max(0, Number(raw.minStock))
+      : existing?.minStock;
+    const lowStock = !isActive
+      ? false
+      : typeof raw.lowStock === 'boolean'
+        ? raw.lowStock
+        : typeof availableStock === 'number' && typeof minStock === 'number'
+          ? availableStock > 0 && availableStock <= minStock
+          : undefined;
+
+    const wholesalePrice = Number(raw.salePrice ?? raw.wholesalePricePiece ?? existing?.wholesalePricePiece ?? 0) || 0;
+    const mrpPiece = Number(raw.mrp ?? raw.mrpPiece ?? existing?.mrpPiece ?? wholesalePrice) || wholesalePrice;
+    const gstRate = raw.gstRate !== undefined && raw.gstRate !== null && Number.isFinite(Number(raw.gstRate))
+      ? Math.max(0, Number(raw.gstRate))
+      : (existing?.gstRate ?? 0);
+
+    const candidateSigned = typeof raw.signedImageUrl === 'string' ? raw.signedImageUrl.trim() : '';
+    const candidateImg = typeof raw.imageUrl === 'string' ? raw.imageUrl.trim() : '';
+    const chosenImg = raw.hasImage === false
+      ? ''
+      : (candidateSigned && isSafeImageUrl(candidateSigned))
+        ? candidateSigned
+        : (candidateImg && isSafeImageUrl(candidateImg))
+          ? candidateImg
+          : (existing?.imageUrl || '');
+
+    const hasNumericAvail = typeof availableStock === 'number';
+    const currentStockCases = hasNumericAvail
+      ? Math.floor(availableStock / ppc)
+      : (isActive ? (existing?.currentStockCases ?? 0) : 0);
+    const currentStockLoosePcs = hasNumericAvail
+      ? availableStock % ppc
+      : 0;
+
+    const merged: Product = {
+      ...(existing || {
+        batches: [],
+        reorderLevelCases: 0
+      }),
+      id,
+      billBookProductId: rawBbId,
+      externalId: bbIdStr,
+      name: String(raw.name ?? existing?.name ?? 'Product').trim(),
+      brand: String(raw.brand ?? existing?.brand ?? 'General').trim() || 'General',
+      category: mapBillBookCategory(raw.category ?? existing?.category),
+      sku: skuClean || existing?.sku || `BB-${bbIdStr}`,
+      barcode: raw.barcode !== undefined ? (String(raw.barcode || '').trim() || undefined) : existing?.barcode,
+      hsnCode: String(raw.hsnSac ?? raw.hsnCode ?? existing?.hsnCode ?? '').trim(),
+      unit: normalizeUnitCode(raw.unit ?? existing?.unit ?? 'PCS'),
+      secondaryUnit: raw.secondaryUnit !== undefined ? (String(raw.secondaryUnit || '').trim() || undefined) : existing?.secondaryUnit,
+      unitConversion: Number.isFinite(Number(raw.unitConversion)) ? Number(raw.unitConversion) : existing?.unitConversion,
+      piecesPerCase: ppc,
+      wholesalePricePiece: +wholesalePrice.toFixed(2),
+      mrpPiece: +mrpPiece.toFixed(2),
+      casePrice: +(wholesalePrice * ppc).toFixed(2),
+      gstRate,
+      imageUrl: chosenImg,
+      signedImageUrl: candidateSigned && isSafeImageUrl(candidateSigned) ? candidateSigned : undefined,
+      hasImage: typeof raw.hasImage === 'boolean' ? raw.hasImage : Boolean(chosenImg),
+      isActive,
+      inStock,
+      availability,
+      availableStock,
+      physicalStock,
+      reservedStock,
+      minStock,
+      lowStock,
+      currentStockCases,
+      currentStockLoosePcs,
+      reorderLevelCases: typeof minStock === 'number' ? Math.floor(minStock / ppc) : (existing?.reorderLevelCases ?? 0),
+      stockSharingEnabled: hasNumericAvail ? true : existing?.stockSharingEnabled,
+      versionMs: Number.isFinite(Number(raw.versionMs)) ? Number(raw.versionMs) : existing?.versionMs,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : syncedAt,
+      catalogSource: 'apna_billbook',
+      batches: existing?.batches || []
+    };
+
+    const saved = db.saveProduct(merged);
+    // Keep synced snapshot AND matching pool up to date to prevent duplicates inside same batch
+    const poolIdx = existingPool.findIndex(p => p.id === saved.id);
+    if (poolIdx >= 0) existingPool[poolIdx] = saved;
+    else existingPool.push(saved);
+
+    nextSyncedMap.set(saved.id, saved);
+    seenSyncedIds.add(saved.id);
+
+    if (isExisting) updated++;
+    else created++;
+    if (!isActive) deactivated++;
+  }
+
+  // On full sync, mark previously Bill Book-synced items omitted from payload as inactive (never delete rows!)
+  if (isFullSync) {
+    for (const [spId, sp] of nextSyncedMap.entries()) {
+      if (!seenSyncedIds.has(spId) && sp.isActive !== false) {
+        const hidden: Product = {
+          ...sp,
+          isActive: false,
+          inStock: false,
+          availability: 'unavailable',
+          availableStock: 0,
+          currentStockCases: 0,
+          currentStockLoosePcs: 0,
+          updatedAt: syncedAt
+        };
+        db.saveProduct(hidden);
+        nextSyncedMap.set(spId, hidden);
+        deactivated++;
+      }
+    }
+  }
+
+  const nextSyncedProducts = Array.from(nextSyncedMap.values());
+  store.syncedProducts = nextSyncedProducts;
+  if (Array.isArray(payload?.categories)) {
+    store.syncedCategories = payload.categories
+      .map((c: any) => String(c || '').trim())
+      .filter(Boolean);
+  }
+  if (syncVersion !== null) {
+    store.lastCatalogSyncVersion = syncVersion;
+  }
+  store.lastCatalogSyncedAt = syncedAt;
+  persistStore();
+
+  // Refresh in-memory catalog cache immediately so GET /api/products reflects pushed data without delay
+  catalogCache = {
+    fetchedAt: Date.now(),
+    businessId: getConfiguredBusinessId(),
+    products: nextSyncedProducts
+  };
+
+  return {
+    upserted: created + updated,
+    created,
+    updated,
+    deactivated,
+    totalActive: nextSyncedProducts.filter(p => p.isActive !== false).length,
+    syncVersion
+  };
+}
+
+export function createApnaBillBookV1Router(options: ApnaBillBookRouterOptions) {
+  const router = express.Router();
+  const { supabaseServer, supabaseAdminServer } = options;
+
+  router.use((req, res, next) => {
+    const allowedList = (process.env.APNA_BILLBOOK_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const origin = req.headers.origin;
+    if (origin && allowedList.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else {
+      res.removeHeader('Access-Control-Allow-Origin');
+      res.removeHeader('Access-Control-Allow-Credentials');
+    }
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-API-Key, X-Apna-Store-Signature, X-Apna-Signature, X-Apna-Timestamp, X-Apna-Event-Id, X-Business-Id, Idempotency-Key'
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+
+  // 1. Health endpoint required by Apna Bill Book Test Connection
+  router.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'Apna Store',
+      integration: 'apna-bill-book',
+      businessId: getConfiguredBusinessId(),
+      configured: {
+        apiKey: Boolean(getConfiguredApiKey()),
+        webhookSecret: Boolean(getConfiguredWebhookSecret()),
+        webhookUrl: Boolean(getConfiguredWebhookUrl())
+      },
+      lastCatalogSyncVersion: store.lastCatalogSyncVersion ?? null,
+      lastCatalogSyncedAt: store.lastCatalogSyncedAt ?? null,
+      syncedProductsCount: store.syncedProducts.length,
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // 2. Catalog Sync Receiver: POST /api/v1/sync/catalog (alias: /api/v1/webhooks/billbook)
+  const handleCatalogSync = (req: RawBodyRequest, res: Response) => {
+    const auth = verifyInboundSyncSignature(req);
+    if ('error' in auth) {
+      return res.status(auth.status).json({ ok: false, code: auth.code, error: auth.error });
+    }
+
+    const body = req.body || {};
+    const event = String(body.event || 'inventory.delta').trim();
+    const eventId = String(req.headers['x-apna-event-id'] || req.headers['idempotency-key'] || body.eventId || '').trim();
+    const incomingVersion = body.syncVersion ?? body.versionMs ?? null;
+
+    if (eventId) {
+      const dup = store.processedSyncEvents.find(e => e.eventId === eventId);
+      if (dup) {
+        return res.status(200).json({
+          ok: true,
+          duplicate: true,
+          eventId,
+          event: dup.event,
+          processedAt: dup.processedAt
+        });
+      }
+    }
+
+    if (
+      incomingVersion !== null &&
+      store.lastCatalogSyncVersion !== null &&
+      compareSyncVersions(incomingVersion, store.lastCatalogSyncVersion) < 0
+    ) {
+      return res.status(200).json({
+        ok: true,
+        accepted: false,
+        rejected: true,
+        stale: true,
+        reason: 'stale_sync_version',
+        incomingSyncVersion: incomingVersion,
+        storedSyncVersion: store.lastCatalogSyncVersion
+      });
+    }
+
+    if (!Array.isArray(body.products)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        error: 'Payload must contain a "products" array.'
+      });
+    }
+
+    const result = upsertSyncedBillBookProducts(body);
+    recordProcessedSyncEvent(eventId, event, incomingVersion);
+    persistStore();
+
+    recordWebhookLog({
+      direction: 'inbound',
+      event,
+      eventId: eventId || `sync_cat_${Date.now()}`,
+      businessId: String(body.businessId ?? getConfiguredBusinessId()),
+      target: 'apna_store_v1_catalog',
+      statusCode: 200,
+      success: true
+    });
+
+    return res.status(200).json({
+      ok: true,
+      accepted: true,
+      duplicate: false,
+      event,
+      eventId: eventId || null,
+      signatureScheme: auth.scheme,
+      ...result
+    });
+  };
+
+  router.post('/sync/catalog', handleCatalogSync);
+  router.post('/webhooks/billbook', handleCatalogSync);
+
+  // 3. Order Status Sync Receiver: POST /api/v1/sync/order-status (alias: /api/v1/orders/status-webhook)
+  const handleOrderStatusSync = async (req: RawBodyRequest, res: Response) => {
+    const auth = verifyInboundSyncSignature(req);
+    if ('error' in auth) {
+      return res.status(auth.status).json({ ok: false, code: auth.code, error: auth.error });
+    }
+
+    const body = req.body || {};
+    const event = String(body.event || 'order.status_updated').trim();
+    const eventId = String(req.headers['x-apna-event-id'] || req.headers['idempotency-key'] || body.eventId || '').trim();
+    const externalOrderId = String(body.externalOrderId || body.orderId || '').trim();
+    const orderNumber = String(body.orderNumber || '').trim();
+    const rawStage = String(body.stage || '').trim().toUpperCase();
+    const incomingVersion = body.syncVersion ?? body.updatedAt ?? null;
+
+    if (!externalOrderId && !orderNumber) {
+      return res.status(400).json({
+        ok: false,
+        code: 'MISSING_ORDER_ID',
+        error: 'externalOrderId or orderNumber is required.'
+      });
+    }
+
+    const mappedStatus = BILLBOOK_STAGE_TO_ORDER_STATUS[rawStage];
+    if (!mappedStatus) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_STAGE',
+        error: `Invalid stage "${rawStage}".`,
+        allowedStages: Object.keys(BILLBOOK_STAGE_TO_ORDER_STATUS)
+      });
+    }
+
+    if (eventId) {
+      const dup = store.processedSyncEvents.find(e => e.eventId === eventId);
+      if (dup) {
+        return res.status(200).json({
+          ok: true,
+          duplicate: true,
+          eventId,
+          event: dup.event,
+          processedAt: dup.processedAt
+        });
+      }
+    }
+
+    const versionKey = externalOrderId || orderNumber;
+    const storedVersion = store.orderSyncVersions[versionKey];
+    if (
+      incomingVersion !== null &&
+      storedVersion !== undefined &&
+      compareSyncVersions(incomingVersion, storedVersion) < 0
+    ) {
+      return res.status(200).json({
+        ok: true,
+        accepted: false,
+        rejected: true,
+        stale: true,
+        reason: 'stale_sync_version',
+        externalOrderId: versionKey,
+        incomingSyncVersion: incomingVersion,
+        storedSyncVersion: storedVersion
+      });
+    }
+
+    let targetOrder = (externalOrderId ? db.getOrderById(externalOrderId) : undefined)
+      || (orderNumber ? db.getOrders().find(o => o.orderNumber === orderNumber || o.id === orderNumber) : undefined);
+
+    if (!targetOrder && (supabaseAdminServer || supabaseServer)) {
+      const fetched = await fetchOrderByIdAuthoritative(externalOrderId || orderNumber, supabaseAdminServer || supabaseServer);
+      if (fetched) {
+        targetOrder = db.saveOrder(fetched);
+      }
+    }
+
+    if (!targetOrder) {
+      return res.status(404).json({
+        ok: false,
+        code: 'ORDER_NOT_FOUND',
+        error: `Order "${externalOrderId || orderNumber}" not found in Apna Store.`
+      });
+    }
+
+    const extra: Partial<Order> = {
+      billBookStage: rawStage
+    };
+    if (orderNumber) extra.billBookOrderNumber = orderNumber.slice(0, 80);
+    if (typeof body.invoiceNumber === 'string' && body.invoiceNumber.trim()) {
+      extra.invoiceNumber = body.invoiceNumber.trim().slice(0, 80);
+    }
+    if (typeof body.rejectionReason === 'string' && body.rejectionReason.trim()) {
+      extra.rejectionReason = body.rejectionReason.trim().slice(0, 400);
+    }
+    if (body.grandTotal !== undefined && body.grandTotal !== null && Number.isFinite(Number(body.grandTotal))) {
+      extra.grandTotal = Math.max(0, Number(body.grandTotal));
+    }
+    if (typeof body.updatedAt === 'string' && body.updatedAt.trim()) {
+      extra.billBookUpdatedAt = body.updatedAt.trim();
+    }
+    if (incomingVersion !== null) {
+      extra.billBookSyncVersion = incomingVersion;
+    }
+
+    // Never modifies stock — updates retailer order status metadata only
+    const updated = db.updateOrderStatus(targetOrder.id, mappedStatus, extra);
+    if (!updated) {
+      return res.status(500).json({ ok: false, error: 'Failed to update order status.' });
+    }
+
+    const sbClient = supabaseAdminServer || supabaseServer;
+    let supabaseSynced = false;
+    if (sbClient) {
+      try {
+        const updatePayload: Record<string, unknown> = { status: mappedStatus };
+        if (extra.invoiceNumber) updatePayload.invoice_number = extra.invoiceNumber;
+        if (mappedStatus === 'delivered' && updated.deliveredAt) {
+          updatePayload.delivered_at = updated.deliveredAt;
+        }
+        const { error } = await sbClient.from('orders').update(updatePayload).eq('id', updated.id);
+        supabaseSynced = !error;
+      } catch {
+        supabaseSynced = false;
+      }
+    }
+
+    if (incomingVersion !== null) {
+      store.orderSyncVersions[versionKey] = incomingVersion;
+      store.orderSyncVersions[updated.id] = incomingVersion;
+    }
+    recordProcessedSyncEvent(eventId, event, incomingVersion);
+    persistStore();
+
+    recordWebhookLog({
+      direction: 'inbound',
+      event,
+      eventId: eventId || `sync_ord_${Date.now()}`,
+      externalOrderId: updated.id,
+      orderId: updated.id,
+      orderNumber: updated.orderNumber,
+      businessId: String(body.businessId ?? getConfiguredBusinessId()),
+      target: 'apna_store_v1_order_status',
+      statusCode: 200,
+      success: true
+    });
+
+    return res.status(200).json({
+      ok: true,
+      accepted: true,
+      duplicate: false,
+      supabaseSynced,
+      signatureScheme: auth.scheme,
+      externalOrderId: updated.id,
+      stage: rawStage,
+      status: updated.status,
+      invoiceNumber: updated.invoiceNumber || null,
+      rejectionReason: updated.rejectionReason || null,
+      stockModified: false,
+      syncVersion: incomingVersion
+    });
+  };
+
+  router.post('/sync/order-status', handleOrderStatusSync);
+  router.post('/orders/status-webhook', handleOrderStatusSync);
 
   return router;
 }

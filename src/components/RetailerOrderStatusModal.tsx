@@ -61,7 +61,7 @@ function getStepIndex(status: OrderStatus): number {
   }
 }
 
-function getHeroMeta(status: OrderStatus) {
+function getHeroMeta(status: OrderStatus, rejectionReason?: string) {
   switch (status) {
     case 'delivered':
       return {
@@ -102,7 +102,9 @@ function getHeroMeta(status: OrderStatus) {
     case 'cancelled':
       return {
         title: 'Order Cancelled',
-        subtitle: 'Yeh order cancel kar diya gaya hai. Kisi bhi madad ke liye sampark karein.',
+        subtitle: rejectionReason
+          ? `Reason: ${rejectionReason}`
+          : 'Yeh order cancel kar diya gaya hai. Kisi bhi madad ke liye sampark karein.',
         badge: 'Cancelled',
         accent: 'text-rose-300',
         ring: 'border-rose-400/40 bg-rose-500/20',
@@ -202,7 +204,7 @@ export const RetailerOrderStatusModal: React.FC<RetailerOrderStatusModalProps> =
 
   const currentStep = getStepIndex(liveOrder.status);
   const progressPercent = currentStep <= 1 ? 8 : Math.min(100, ((currentStep - 1) / 4) * 100);
-  const hero = getHeroMeta(liveOrder.status);
+  const hero = getHeroMeta(liveOrder.status, liveOrder.rejectionReason);
   const ActiveIcon = liveOrder.status === 'cancelled'
     ? XCircle
     : liveOrder.status === 'dispatched'
